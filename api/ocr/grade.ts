@@ -5,7 +5,7 @@ import {
   sendServerlessJson,
   type ServerlessRequest,
   type ServerlessResponse,
-} from '../../server/ocrEngine.ts';
+} from '../../server/ocrEngine.js';
 
 export default async function handler(
   req: ServerlessRequest,
