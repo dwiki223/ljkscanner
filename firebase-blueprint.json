@@ -1,0 +1,204 @@
+{
+  "entities": {
+    "UserWorkspace": {
+      "title": "UserWorkspace",
+      "description": "Root workspace metadata owned by an authenticated teacher.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "ExamDocument": {
+      "title": "ExamDocument",
+      "description": "Exam configuration containing PG answer keys, Essay rubrics, and per-question weights.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "passingGrade": {
+          "type": "number"
+        },
+        "pgOptionsCount": {
+          "type": "integer"
+        },
+        "pgQuestions": {
+          "type": "array",
+          "description": "Bounded list of up to 100 multiple-choice answer key entries."
+        },
+        "essayQuestions": {
+          "type": "array",
+          "description": "Bounded list of up to 30 essay rubric entries including gradingMode (konsep, kata_kunci, kombinasi) and optional keywords."
+        },
+        "spreadsheetId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "spreadsheetTitle": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "spreadsheetUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "sheetTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "subject",
+        "passingGrade",
+        "pgOptionsCount",
+        "pgQuestions",
+        "essayQuestions",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentScanRecord": {
+      "title": "StudentScanRecord",
+      "description": "Student roster entry and OCR-graded PG and Essay results.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "examId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nis": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150
+        },
+        "className": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "graded"]
+        },
+        "pgScore": {
+          "type": "number"
+        },
+        "essayScore": {
+          "type": "number"
+        },
+        "totalScore": {
+          "type": "number"
+        },
+        "maxTotalScore": {
+          "type": "number"
+        },
+        "pgResults": {
+          "type": "array",
+          "description": "Bounded list of up to 100 graded PG items."
+        },
+        "essayResults": {
+          "type": "array",
+          "description": "Bounded list of up to 30 graded Essay items."
+        },
+        "scannedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "detectedSheetName": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "detectedSheetNis": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "syncedToSheetAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "examId",
+        "nis",
+        "name",
+        "className",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWorkspace" },
+      "description": "Teacher root workspace document."
+    },
+    "/users/{userId}/exams/{examId}": {
+      "schema": { "$ref": "#/entities/ExamDocument" },
+      "description": "Exam configurations owned by the user."
+    },
+    "/users/{userId}/exams/{examId}/students/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentScanRecord" },
+      "description": "Student records and OCR grading scores belonging to an exam."
+    }
+  }
+}

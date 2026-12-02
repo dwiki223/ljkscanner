@@ -1,0 +1,194 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidUserWorkspace(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidExam(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'title', 'subject', 'passingGrade', 'pgOptionsCount',
+        'pgQuestions', 'essayQuestions', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId', 'title', 'subject', 'passingGrade', 'pgOptionsCount',
+        'pgQuestions', 'essayQuestions', 'spreadsheetId', 'spreadsheetTitle',
+        'spreadsheetUrl', 'sheetTitle', 'createdAt', 'updatedAt'
+      ]) &&
+      data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId) &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+      data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120 &&
+      data.passingGrade is number && data.passingGrade >= 0 && data.passingGrade <= 100 &&
+      data.pgOptionsCount is int && (data.pgOptionsCount == 4 || data.pgOptionsCount == 5) &&
+      data.pgQuestions is list && data.pgQuestions.size() <= 100 &&
+      (data.pgQuestions.size() == 0 || data.pgQuestions[0] is map) &&
+      data.essayQuestions is list && data.essayQuestions.size() <= 30 &&
+      (data.essayQuestions.size() == 0 || data.essayQuestions[0] is map) &&
+      (!('spreadsheetId' in data) || (data.spreadsheetId is string && data.spreadsheetId.size() <= 128)) &&
+      (!('spreadsheetTitle' in data) || (data.spreadsheetTitle is string && data.spreadsheetTitle.size() <= 200)) &&
+      (!('spreadsheetUrl' in data) || (data.spreadsheetUrl is string && data.spreadsheetUrl.size() <= 500)) &&
+      (!('sheetTitle' in data) || (data.sheetTitle is string && data.sheetTitle.size() <= 120)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidStudent(data, userId, examId) {
+      return data.keys().hasAll([
+        'ownerId', 'examId', 'nis', 'name', 'className', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId', 'examId', 'nis', 'name', 'className', 'status',
+        'pgScore', 'essayScore', 'totalScore', 'maxTotalScore',
+        'pgResults', 'essayResults', 'scannedAt',
+        'detectedSheetName', 'detectedSheetNis', 'syncedToSheetAt',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId) &&
+      data.examId is string && data.examId == examId && isValidId(data.examId) &&
+      data.nis is string && data.nis.size() >= 1 && data.nis.size() <= 64 &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 150 &&
+      data.className is string && data.className.size() >= 1 && data.className.size() <= 64 &&
+      data.status in ['pending', 'graded'] &&
+      (!('pgScore' in data) || (data.pgScore is number && data.pgScore >= 0 && data.pgScore <= 100000)) &&
+      (!('essayScore' in data) || (data.essayScore is number && data.essayScore >= 0 && data.essayScore <= 100000)) &&
+      (!('totalScore' in data) || (data.totalScore is number && data.totalScore >= 0 && data.totalScore <= 100000)) &&
+      (!('maxTotalScore' in data) || (data.maxTotalScore is number && data.maxTotalScore >= 0 && data.maxTotalScore <= 100000)) &&
+      (!('pgResults' in data) || (data.pgResults is list && data.pgResults.size() <= 100 && (data.pgResults.size() == 0 || data.pgResults[0] is map))) &&
+      (!('essayResults' in data) || (data.essayResults is list && data.essayResults.size() <= 30 && (data.essayResults.size() == 0 || data.essayResults[0] is map))) &&
+      (!('scannedAt' in data) || (data.scannedAt is string && data.scannedAt.size() <= 64)) &&
+      (!('detectedSheetName' in data) || (data.detectedSheetName is string && data.detectedSheetName.size() <= 150)) &&
+      (!('detectedSheetNis' in data) || (data.detectedSheetNis is string && data.detectedSheetNis.size() <= 64)) &&
+      (!('syncedToSheetAt' in data) || (data.syncedToSheetAt is string && data.syncedToSheetAt.size() <= 64)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserWorkspace(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserWorkspace(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+
+      match /exams/{examId} {
+        allow get: if isValidId(userId) && isValidId(examId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) &&
+          isValidId(examId) &&
+          isOwner(userId) &&
+          isValidExam(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId) &&
+          isValidId(examId) &&
+          isOwner(userId) &&
+          isValidExam(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'subject', 'passingGrade', 'pgOptionsCount', 'pgQuestions', 'essayQuestions', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'spreadsheetId', 'spreadsheetTitle', 'spreadsheetUrl', 'sheetTitle', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'subject', 'passingGrade', 'pgOptionsCount', 'pgQuestions', 'essayQuestions',
+              'spreadsheetId', 'spreadsheetTitle', 'spreadsheetUrl', 'sheetTitle', 'updatedAt'
+            ])
+          );
+        allow delete: if isValidId(userId) && isValidId(examId) && isOwner(userId);
+
+        match /students/{studentId} {
+          allow get: if isValidId(userId) &&
+            isValidId(examId) &&
+            isValidId(studentId) &&
+            isOwner(userId) &&
+            exists(/databases/$(database)/documents/users/$(userId)/exams/$(examId));
+          allow list: if isValidId(userId) &&
+            isValidId(examId) &&
+            isOwner(userId) &&
+            resource.data.ownerId == request.auth.uid;
+          allow create: if isValidId(userId) &&
+            isValidId(examId) &&
+            isValidId(studentId) &&
+            isOwner(userId) &&
+            isValidStudent(incoming(), userId, examId) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time &&
+            get(/databases/$(database)/documents/users/$(userId)/exams/$(examId)).data.ownerId == request.auth.uid;
+          allow update: if isValidId(userId) &&
+            isValidId(examId) &&
+            isValidId(studentId) &&
+            isOwner(userId) &&
+            isValidStudent(incoming(), userId, examId) &&
+            incoming().ownerId == existing().ownerId &&
+            incoming().examId == existing().examId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            get(/databases/$(database)/documents/users/$(userId)/exams/$(examId)).data.ownerId == request.auth.uid &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['nis', 'name', 'className', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'pgScore', 'essayScore', 'totalScore', 'maxTotalScore',
+                'pgResults', 'essayResults', 'scannedAt', 'detectedSheetName', 'detectedSheetNis', 'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['syncedToSheetAt', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'nis', 'name', 'className', 'status', 'pgScore', 'essayScore', 'totalScore', 'maxTotalScore',
+                'pgResults', 'essayResults', 'scannedAt', 'detectedSheetName', 'detectedSheetNis', 'syncedToSheetAt', 'updatedAt'
+              ])
+            );
+          allow delete: if isValidId(userId) &&
+            isValidId(examId) &&
+            isValidId(studentId) &&
+            isOwner(userId) &&
+            exists(/databases/$(database)/documents/users/$(userId)/exams/$(examId));
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "LJKScan - Koreksi LJK OCR & Spreadsheet",
+  "description": "Aplikasi scanner LJK otomatis berbasis OCR untuk koreksi soal PG dan Essay dengan impor data siswa CSV serta sinkronisasi real-time ke Google Sheets dan Excel.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
