@@ -39,6 +39,11 @@ import {
   isServerGeminiConfigured,
   resolveServerGeminiApiKey,
 } from '../../server/ocrEngine';
+import {
+  buildCameraConstraintCandidates,
+  detectSafariBrowser,
+  isCanvasFrameBlack,
+} from './cameraHelper';
 import type { ExamConfig, StudentRecord } from '../types';
 
 const sampleConfig: ExamConfig = {
@@ -474,3 +479,45 @@ test('postApiJsonWithRecovery automatically retries once on transient 503 JSON r
   assert.equal(res.response.status, 200);
   assert.equal(res.payload.pgScore, 80);
 });
+
+test('cameraHelper detects Safari/iOS browsers, builds Safari-safe constraints, and identifies black frames', () => {
+  assert.equal(
+    detectSafariBrowser(
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15',
+      'Apple Computer, Inc.',
+    ),
+    true,
+  );
+  assert.equal(
+    detectSafariBrowser(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/125.0.0.0 Mobile/15E148 Safari/604.1',
+      'Google LLC',
+    ),
+    true,
+  );
+  assert.equal(
+    detectSafariBrowser(
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      'Google Inc.',
+    ),
+    false,
+  );
+
+  const safariConstraints = buildCameraConstraintCandidates(undefined, true);
+  assert.equal(safariConstraints.length, 4);
+  assert.deepEqual((safariConstraints[0].video as MediaTrackConstraints).width, { ideal: 1280 });
+
+  const blackPx = new Uint8ClampedArray(64 * 4);
+  for (let i = 3; i < blackPx.length; i += 4) blackPx[i] = 255;
+  assert.equal(isCanvasFrameBlack(blackPx), true);
+
+  const brightPx = new Uint8ClampedArray(64 * 4);
+  for (let i = 0; i < brightPx.length; i += 4) {
+    brightPx[i] = 180;
+    brightPx[i + 1] = 180;
+    brightPx[i + 2] = 180;
+    brightPx[i + 3] = 255;
+  }
+  assert.equal(isCanvasFrameBlack(brightPx), false);
+});
+

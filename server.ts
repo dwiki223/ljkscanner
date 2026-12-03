@@ -17,6 +17,10 @@ const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const app = express();
+  app.use((_req, res, next) => {
+    res.setHeader('Permissions-Policy', 'camera=*, microphone=()');
+    next();
+  });
   app.use(express.json({ limit: '25mb' }));
 
   app.options('/api/*', (_req, res) => {

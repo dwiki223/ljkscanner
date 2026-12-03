@@ -3,6 +3,7 @@ import {
   Camera,
   Check,
   Download,
+  ExternalLink,
   FileSpreadsheet,
   FileText,
   LayoutTemplate,
@@ -13,8 +14,10 @@ import {
   RefreshCw,
   RotateCw,
   ScanLine,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  SwitchCamera,
   Upload,
   X,
 } from 'lucide-react';
@@ -48,6 +51,15 @@ import {
   MAX_SERVERLESS_PAYLOAD_BYTES,
   postApiJsonWithRecovery,
 } from '../utils/apiRecovery';
+import {
+  buildCameraConstraintCandidates,
+  detectIosDevice,
+  detectSafariBrowser,
+  isCanvasFrameBlack,
+  isInsideIframe,
+  isVideoFrameBlack,
+  requestSafariCookiesAndStorageAccess,
+} from '../utils/cameraHelper';
 import { ConfirmDialog } from './ConfirmDialog';
 import { LjkFormatModal } from './LjkFormatModal';
 
@@ -85,18 +97,25 @@ export function ScannerWorkspace({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
-  const isIosDevice =
-    typeof navigator !== 'undefined' &&
-    (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
-      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+  const isIosDevice = detectIosDevice();
+  const isSafariBrowser = detectSafariBrowser();
+  const inIframe = isInsideIframe();
 
   const [rawImageUrl, setRawImageUrl] = useState<string | null>(null);
   const [stagedImageUrl, setStagedImageUrl] = useState<string | null>(null);
   const [stagedMimeType, setStagedMimeType] = useState<string>('image/png');
   const [stagedFileName, setStagedFileName] = useState<string>('');
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraStarting, setCameraStarting] = useState(false);
+  const [cameraStreamVersion, setCameraStreamVersion] = useState(0);
   const [cameraFullscreen, setCameraFullscreen] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraBlackScreen, setCameraBlackScreen] = useState(false);
+  const [cameraNeedsPlayTap, setCameraNeedsPlayTap] = useState(false);
+  const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
+  const [activeDeviceId, setActiveDeviceId] = useState<string>('');
+  const [safariStorageAllowed, setSafariStorageAllowed] = useState<boolean | null>(null);
+  const [safariCookieNotice, setSafariCookieNotice] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<LjkImageFilterId>('ljk_scan');
   const [cropCameraToFrame, setCropCameraToFrame] = useState(true);
   const [rotationDeg, setRotationDeg] = useState(0);
@@ -116,6 +135,20 @@ export function ScannerWorkspace({
   const activeFilterPreset =
     LJK_FILTER_PRESETS.find((f) => f.id === activeFilter) ?? LJK_FILTER_PRESETS[0];
 
+  // Check Safari iframe Storage Access status if supported
+  useEffect(() => {
+    if (!isSafariBrowser || typeof document === 'undefined') return;
+    const docWithStorage = document as Document & {
+      hasStorageAccess?: () => Promise<boolean>;
+    };
+    if (typeof docWithStorage.hasStorageAccess === 'function') {
+      void docWithStorage
+        .hasStorageAccess()
+        .then((granted) => setSafariStorageAllowed(granted))
+        .catch(() => setSafariStorageAllowed(null));
+    }
+  }, [isSafariBrowser]);
+
   // Sync staged image when switching selected student
   useEffect(() => {
     setScanError(null);
@@ -133,32 +166,102 @@ export function ScannerWorkspace({
     }
   }, [student?.id]);
 
-  // Attach MediaStream reliably after React mounts <video> (essential for iOS Safari / WebKit)
+  // Attach MediaStream reliably to <video> for Safari / WebKit
   useEffect(() => {
     if (!cameraActive || !streamRef.current || !videoRef.current) return;
     const video = videoRef.current;
     const stream = streamRef.current;
+    const videoTrack = stream.getVideoTracks()[0];
 
     video.muted = true;
     video.defaultMuted = true;
     video.playsInline = true;
-    video.setAttribute('playsinline', 'true');
-    video.setAttribute('webkit-playsinline', 'true');
-    video.srcObject = stream;
+    video.autoplay = true;
+    video.setAttribute('playsinline', '');
+    video.setAttribute('webkit-playsinline', '');
+    video.setAttribute('muted', '');
+    video.setAttribute('autoplay', '');
+
+    if (video.srcObject !== stream) {
+      video.srcObject = null;
+      video.srcObject = stream;
+    }
 
     const tryPlay = () => {
-      void video.play().catch(() => {
-        // Ignore play interruption; metadata event or user tap handles playback
-      });
+      if (!videoRef.current) return;
+      void videoRef.current
+        .play()
+        .then(() => {
+          setCameraNeedsPlayTap(false);
+        })
+        .catch(() => {
+          setCameraNeedsPlayTap(true);
+        });
     };
 
-    video.onloadedmetadata = tryPlay;
+    const handleFrameReady = () => {
+      tryPlay();
+      if (video.videoWidth > 0 && video.readyState >= 2 && !isVideoFrameBlack(video)) {
+        setCameraBlackScreen(false);
+        setCameraNeedsPlayTap(false);
+      }
+    };
+
+    video.onloadedmetadata = handleFrameReady;
+    video.onloadeddata = handleFrameReady;
+    video.oncanplay = handleFrameReady;
+    if (videoTrack) {
+      videoTrack.onunmute = handleFrameReady;
+    }
+
     tryPlay();
 
     return () => {
       video.onloadedmetadata = null;
+      video.onloadeddata = null;
+      video.oncanplay = null;
+      if (videoTrack) {
+        videoTrack.onunmute = null;
+      }
     };
-  }, [cameraActive]);
+  }, [cameraActive, cameraStreamVersion]);
+
+  // Monitor Safari camera stream for paused autoplay or persistent black frames
+  useEffect(() => {
+    if (!cameraActive || cameraStarting) return;
+    let blackStreak = 0;
+    const startedAt = Date.now();
+
+    const checkVideoHealth = () => {
+      const video = videoRef.current;
+      if (!video || !streamRef.current) return;
+
+      if (video.paused) {
+        void video.play().catch(() => {
+          setCameraNeedsPlayTap(true);
+        });
+      }
+
+      if (video.videoWidth > 0 && video.readyState >= 2) {
+        if (isVideoFrameBlack(video)) {
+          blackStreak++;
+          if (blackStreak >= 2) {
+            setCameraBlackScreen(true);
+          }
+        } else {
+          blackStreak = 0;
+          setCameraBlackScreen(false);
+          setCameraNeedsPlayTap(false);
+        }
+      } else if (Date.now() - startedAt > 2200) {
+        setCameraBlackScreen(true);
+        setCameraNeedsPlayTap(true);
+      }
+    };
+
+    const timer = window.setInterval(checkVideoHealth, 800);
+    return () => window.clearInterval(timer);
+  }, [cameraActive, cameraStarting, cameraStreamVersion]);
 
   // Stop camera stream on unmount
   useEffect(() => {
@@ -169,7 +272,7 @@ export function ScannerWorkspace({
     };
   }, []);
 
-  const stopCamera = () => {
+  const stopTracksOnly = () => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
@@ -177,7 +280,14 @@ export function ScannerWorkspace({
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+  };
+
+  const stopCamera = () => {
+    stopTracksOnly();
     setCameraFullscreen(false);
+    setCameraStarting(false);
+    setCameraBlackScreen(false);
+    setCameraNeedsPlayTap(false);
     setCameraActive(false);
   };
 
@@ -187,9 +297,36 @@ export function ScannerWorkspace({
     nativeCameraInputRef.current?.click();
   };
 
-  const startCamera = async () => {
+  const handleAllowSafariCookiesAndPermissions = async (restartLiveCamera = false) => {
+    setCameraError(null);
+    setSafariCookieNotice(null);
+    const result = await requestSafariCookiesAndStorageAccess();
+    setSafariStorageAllowed(result.storageAccessGranted);
+
+    if (result.storageAccessGranted && result.cookieWritten) {
+      setSafariCookieNotice(
+        'Izin cookies & penyimpanan Safari aktif. Anda dapat langsung membuka kamera atau menggunakan Kamera Foto Safari.',
+      );
+    } else if (inIframe) {
+      setSafariCookieNotice(
+        'Safari di dalam frame membatasi akses penuh. Klik "Buka Tab Safari" agar kamera dan cookies berjalan langsung.',
+      );
+    } else {
+      setSafariCookieNotice(
+        'Cookies lokal aktif. Jika kamera masih gelap di Safari, pastikan Pengaturan > Safari > Kamera diatur ke "Izinkan".',
+      );
+    }
+
+    if (restartLiveCamera) {
+      await startCamera(activeDeviceId || undefined);
+    }
+  };
+
+  const startCamera = async (preferredDeviceId?: string) => {
     setCameraError(null);
     setScanError(null);
+    setCameraBlackScreen(false);
+    setCameraNeedsPlayTap(false);
 
     // Synchronous check before any await so iOS user-activation gesture is preserved
     if (
@@ -201,30 +338,21 @@ export function ScannerWorkspace({
         nativeCameraInputRef.current?.click();
       }
       setCameraError(
-        'Kamera browser langsung tidak tersedia di mode/peramban ini. Gunakan tombol "Kamera Perangkat (iPhone/HP)" untuk memotret langsung.',
+        'Kamera browser langsung tidak tersedia di mode/peramban ini. Gunakan tombol "Kamera Foto Safari" atau buka langsung di tab Safari.',
       );
       return;
     }
 
-    const constraintAttempts: MediaStreamConstraints[] = [
-      {
-        video: {
-          facingMode: { ideal: 'environment' },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
-        },
-        audio: false,
-      },
-      {
-        video: { facingMode: 'environment' },
-        audio: false,
-      },
-      {
-        video: true,
-        audio: false,
-      },
-    ];
+    stopTracksOnly();
 
+    // Mount <video> synchronously inside user gesture before awaiting getUserMedia (critical for Safari)
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setCameraFullscreen(true);
+    }
+    setCameraStarting(true);
+    setCameraActive(true);
+
+    const constraintAttempts = buildCameraConstraintCandidates(preferredDeviceId, isSafariBrowser);
     let stream: MediaStream | null = null;
     let lastErr: unknown = null;
 
@@ -235,7 +363,6 @@ export function ScannerWorkspace({
       } catch (err: unknown) {
         lastErr = err;
         const name = err instanceof Error ? err.name : '';
-        // If user explicitly denied permission or iframe blocks camera, stop trying constraints
         if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
           break;
         }
@@ -243,17 +370,21 @@ export function ScannerWorkspace({
     }
 
     if (!stream) {
+      setCameraStarting(false);
+      setCameraFullscreen(false);
+      setCameraActive(false);
+
       const errName = lastErr instanceof Error ? lastErr.name : '';
       if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
         setCameraError(
-          isIosDevice
-            ? 'Izin kamera live diblokir oleh Safari/iOS atau iframe. Izinkan kamera di Pengaturan Safari, atau tekan "Kamera iPhone/iPad" di bawah untuk memotret langsung.'
-            : 'Izin kamera ditolak oleh browser. Izinkan akses kamera atau gunakan tombol Kamera Perangkat / Unggah LJK.',
+          isSafariBrowser
+            ? 'Izin kamera diblokir di Safari. Klik "Izinkan Cookies & Izin Safari", buka di tab Safari baru, atau gunakan "Kamera Foto Safari" di sebelah kanan.'
+            : 'Izin kamera ditolak oleh browser. Izinkan akses kamera atau gunakan tombol Kamera HP / Unggah LJK.',
         );
       } else {
         setCameraError(
-          isIosDevice
-            ? 'Kamera live tidak dapat dibuka pada peramban iOS ini. Tekan tombol "Kamera iPhone/iPad" untuk mengambil foto LJK langsung.'
+          isSafariBrowser
+            ? 'Kamera Safari tidak dapat mengirim video (kemungkinan terblokir frame atau dipakai aplikasi lain). Gunakan "Kamera Foto Safari" atau buka tab baru.'
             : 'Kamera tidak tersedia atau sedang dipakai aplikasi lain. Anda dapat memakai Kamera Perangkat atau mengunggah foto LJK.',
         );
       }
@@ -261,10 +392,72 @@ export function ScannerWorkspace({
     }
 
     streamRef.current = stream;
-    if (typeof window !== 'undefined' && window.innerWidth < 768) {
-      setCameraFullscreen(true);
+    const activeTrack = stream.getVideoTracks()[0];
+    const currentDeviceId = activeTrack?.getSettings?.().deviceId || '';
+    if (currentDeviceId) {
+      setActiveDeviceId(currentDeviceId);
     }
-    setCameraActive(true);
+
+    if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
+      void navigator.mediaDevices
+        .enumerateDevices()
+        .then((devices) => {
+          const cams = devices.filter((d) => d.kind === 'videoinput');
+          setVideoDevices(cams);
+        })
+        .catch(() => {
+          // ignore enumeration errors
+        });
+    }
+
+    setCameraStarting(false);
+    setCameraStreamVersion((prev) => prev + 1);
+
+    // Also bind immediately if <video> is already mounted
+    if (videoRef.current) {
+      const video = videoRef.current;
+      video.muted = true;
+      video.defaultMuted = true;
+      video.playsInline = true;
+      video.autoplay = true;
+      video.setAttribute('playsinline', '');
+      video.setAttribute('webkit-playsinline', '');
+      video.srcObject = stream;
+      void video.play().catch(() => setCameraNeedsPlayTap(true));
+    }
+  };
+
+  const handleResumeOrRestartCamera = async () => {
+    const video = videoRef.current;
+    if (video && streamRef.current) {
+      try {
+        if (video.srcObject !== streamRef.current) {
+          video.srcObject = streamRef.current;
+        }
+        await video.play();
+        setCameraNeedsPlayTap(false);
+        if (video.videoWidth > 0 && !isVideoFrameBlack(video)) {
+          setCameraBlackScreen(false);
+          return;
+        }
+      } catch {
+        // Fall through to full stream restart
+      }
+    }
+    await startCamera(activeDeviceId || undefined);
+  };
+
+  const handleSwitchCamera = async () => {
+    if (videoDevices.length > 1) {
+      const idx = videoDevices.findIndex((d) => d.deviceId === activeDeviceId);
+      const nextDevice = videoDevices[(idx + 1) % videoDevices.length];
+      if (nextDevice?.deviceId) {
+        await startCamera(nextDevice.deviceId);
+        return;
+      }
+    }
+    // Fallback if labels/ids aren't exposed: restart default camera stream
+    await startCamera(undefined);
   };
 
   const applyFilterToRaw = async (
@@ -294,47 +487,115 @@ export function ScannerWorkspace({
     const video = videoRef.current;
     if (!video) return;
     setScanError(null);
-    if (video.videoWidth === 0 || video.videoHeight === 0 || video.readyState < 2) {
-      setCameraError('Kamera masih menyiapkan gambar. Tunggu 1 detik lalu tekan Ambil Foto lagi.');
-      return;
+    setCameraError(null);
+
+    if (video.paused) {
+      try {
+        await video.play();
+        await new Promise((r) => setTimeout(r, 180));
+      } catch {
+        // continue to readiness / fallback check
+      }
     }
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const rawCapture = canvas.toDataURL('image/jpeg', 0.92);
 
-      const customCrop = cropCameraToFrame
-        ? computeVisibleCoverCropRect(
-            canvas.width,
-            canvas.height,
-            video.clientWidth || canvas.width,
-            video.clientHeight || canvas.height,
-            0.96,
-            0.95,
-          )
-        : undefined;
-
+    const finalizeCapturedDataUrl = async (rawCapture: string, cropRect?: ReturnType<typeof computeVisibleCoverCropRect>) => {
       stopCamera();
       setRotationDeg(0);
-
-      // Crop matching the full-camera LJK frame first so subsequent filter switches preserve framing
-      const framedRaw = customCrop
+      const framedRaw = cropRect
         ? await processLjkImageDataUrl(rawCapture, {
             filterId: 'original',
-            customCropRect: customCrop,
+            customCropRect: cropRect,
             rotationDeg: 0,
           })
         : rawCapture;
-
       setRawImageUrl(framedRaw);
       setStagedFileName('kamera-ljk.jpg');
       await applyFilterToRaw(framedRaw, activeFilter, 0, false);
+    };
+
+    const tryTrackPhotoFallback = async (): Promise<string | null> => {
+      const track = streamRef.current?.getVideoTracks()[0];
+      const ImageCaptureCtor = (
+        window as unknown as {
+          ImageCapture?: new (track: MediaStreamTrack) => {
+            takePhoto?: () => Promise<Blob>;
+            grabFrame?: () => Promise<ImageBitmap>;
+          };
+        }
+      ).ImageCapture;
+      if (!track || !ImageCaptureCtor) return null;
+
+      try {
+        const ic = new ImageCaptureCtor(track);
+        if (typeof ic.takePhoto === 'function') {
+          const blob = await ic.takePhoto();
+          const dataUrl = await new Promise<string | null>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+            reader.onerror = () => resolve(null);
+            reader.readAsDataURL(blob);
+          });
+          if (dataUrl) return dataUrl;
+        }
+        if (typeof ic.grabFrame === 'function') {
+          const bmp = await ic.grabFrame();
+          const c = document.createElement('canvas');
+          c.width = bmp.width;
+          c.height = bmp.height;
+          const bctx = c.getContext('2d');
+          if (bctx) {
+            bctx.drawImage(bmp, 0, 0);
+            const imgData = bctx.getImageData(0, 0, c.width, c.height).data;
+            if (!isCanvasFrameBlack(imgData)) {
+              return c.toDataURL('image/jpeg', 0.92);
+            }
+          }
+        }
+      } catch {
+        return null;
+      }
+      return null;
+    };
+
+    try {
+      if (video.videoWidth > 0 && video.videoHeight > 0 && video.readyState >= 2) {
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+        const drawnPixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        if (!isCanvasFrameBlack(drawnPixels)) {
+          const rawCapture = canvas.toDataURL('image/jpeg', 0.92);
+          const customCrop = cropCameraToFrame
+            ? computeVisibleCoverCropRect(
+                canvas.width,
+                canvas.height,
+                video.clientWidth || canvas.width,
+                video.clientHeight || canvas.height,
+                0.96,
+                0.95,
+              )
+            : undefined;
+          await finalizeCapturedDataUrl(rawCapture, customCrop);
+          return;
+        }
+      }
+
+      const fallbackPhoto = await tryTrackPhotoFallback();
+      if (fallbackPhoto) {
+        await finalizeCapturedDataUrl(fallbackPhoto);
+        return;
+      }
+
+      setCameraBlackScreen(true);
+      setCameraError(
+        'Kamera Safari masih mengirim layar hitam gelap. Ketuk "Putar / Segarkan Kamera", "Ganti Kamera", atau pakai "Kamera Foto Safari".',
+      );
     } catch (err: unknown) {
       setScanError(
         extractReadableErrorMessage(err, 'Gagal mengambil atau memproses foto dari kamera.'),
@@ -891,7 +1152,7 @@ export function ScannerWorkspace({
                 <button
                   type="button"
                   aria-label="Buka Kamera Langsung"
-                  onClick={startCamera}
+                  onClick={() => void startCamera()}
                   className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2.5 sm:py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
                 >
                   <Camera className="h-3.5 w-3.5 shrink-0 text-teal-700" />
@@ -910,12 +1171,12 @@ export function ScannerWorkspace({
 
               <button
                 type="button"
-                aria-label="Kamera Native Perangkat (iPhone/iPad/HP)"
+                aria-label="Kamera Foto Safari atau Perangkat"
                 onClick={openNativeDeviceCamera}
                 className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2.5 sm:py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
               >
                 <Camera className="h-3.5 w-3.5 shrink-0" />
-                {isIosDevice ? 'Kamera iPhone/iPad' : 'Kamera HP'}
+                {isSafariBrowser ? 'Kamera Foto Safari' : 'Kamera HP'}
               </button>
 
               <button
@@ -954,6 +1215,17 @@ export function ScannerWorkspace({
                 <Printer className="h-3.5 w-3.5 shrink-0" />
                 Unduh Kosong
               </button>
+
+              {(isSafariBrowser || safariStorageAllowed === false) && (
+                <button
+                  type="button"
+                  onClick={() => void handleAllowSafariCookiesAndPermissions(false)}
+                  className="col-span-2 inline-flex items-center justify-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-2 text-xs font-medium text-teal-800 hover:bg-teal-100 sm:col-span-1 whitespace-nowrap"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                  Izinkan Cookies &amp; Safari
+                </button>
+              )}
             </div>
 
             <button
@@ -976,20 +1248,69 @@ export function ScannerWorkspace({
             </button>
           </div>
 
+          {safariCookieNotice && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-teal-200 bg-teal-50 px-3.5 py-2.5 text-xs font-medium text-teal-900">
+              <span className="flex-1 min-w-[200px]">{safariCookieNotice}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                {inIframe && typeof window !== 'undefined' && (
+                  <a
+                    href={window.location.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md border border-teal-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 whitespace-nowrap"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Buka Tab Safari
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSafariCookieNotice(null)}
+                  className="text-teal-700 underline hover:text-teal-900 whitespace-nowrap"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
+          )}
+
           {cameraError && (
             <div
               role="alert"
               className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900"
             >
               <span className="flex-1 min-w-[200px]">{cameraError}</span>
-              <button
-                type="button"
-                onClick={openNativeDeviceCamera}
-                className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
-              >
-                <Camera className="h-3.5 w-3.5" />
-                {isIosDevice ? 'Buka Kamera iPhone/iPad' : 'Buka Kamera Perangkat'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {isSafariBrowser && (
+                  <button
+                    type="button"
+                    onClick={() => void handleAllowSafariCookiesAndPermissions(true)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    Izinkan Cookies &amp; Coba Lagi
+                  </button>
+                )}
+                {inIframe && typeof window !== 'undefined' && (
+                  <a
+                    href={window.location.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Buka Tab Safari
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={openNativeDeviceCamera}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  {isSafariBrowser ? 'Kamera Foto Safari' : 'Buka Kamera Perangkat'}
+                </button>
+              </div>
             </div>
           )}
           {scanError && (
@@ -1038,7 +1359,11 @@ export function ScannerWorkspace({
                 autoPlay
                 playsInline
                 muted
-                className={`block h-full w-full object-cover transition-[filter] duration-150 ${activeFilterPreset.videoFilterClass}`}
+                className={`block h-full w-full object-cover ${
+                  isSafariBrowser
+                    ? ''
+                    : `transition-[filter] duration-150 ${activeFilterPreset.videoFilterClass}`
+                }`}
               />
 
               {/* Full-Camera LJK Sumatif 2-Half Landscape Framing Guide */}
@@ -1046,7 +1371,7 @@ export function ScannerWorkspace({
                 aria-label="Bingkai Panduan Bentuk LJK"
                 className="pointer-events-none absolute inset-0 flex items-center justify-center p-1.5 sm:p-2"
               >
-                <div className="relative h-[95%] w-[96%] rounded-sm border-2 border-emerald-400/80 shadow-[0_0_0_9999px_rgba(2,6,23,0.35)]">
+                <div className="relative h-[95%] w-[96%] rounded-sm border-2 border-emerald-400/85">
                   {/* 4 Prominent Registration Corner Brackets */}
                   <span className="absolute -left-0.5 -top-0.5 h-6 w-6 border-l-4 border-t-4 border-emerald-400 sm:h-8 sm:w-8" />
                   <span className="absolute -right-0.5 -top-0.5 h-6 w-6 border-r-4 border-t-4 border-emerald-400 sm:h-8 sm:w-8" />
@@ -1070,6 +1395,77 @@ export function ScannerWorkspace({
                   </p>
                 </div>
               </div>
+
+              {cameraStarting && (
+                <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-950/75">
+                  <div className="flex items-center gap-2 rounded-lg bg-slate-900/90 px-4 py-2.5 text-xs font-medium text-white">
+                    <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+                    Membuka kamera...
+                  </div>
+                </div>
+              )}
+
+              {!cameraStarting && (cameraBlackScreen || cameraNeedsPlayTap) && (
+                <div className="absolute inset-0 flex items-center justify-center bg-slate-950/80 p-4">
+                  <div className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-4 text-center text-white shadow-xl">
+                    <p className="text-sm font-semibold">
+                      {cameraNeedsPlayTap
+                        ? 'Ketuk tombol di bawah untuk memutar video kamera Safari'
+                        : 'Layar kamera terlihat gelap di Safari?'}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-300">
+                      {inIframe
+                        ? 'Safari sering membisukan video kamera di dalam iframe. Izinkan cookies, buka tab Safari baru, atau pakai Kamera Foto Safari.'
+                        : 'Coba putar ulang kamera, ganti lensa/kamera, izinkan cookies Safari, atau pakai Kamera Foto Safari.'}
+                    </p>
+                    <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleResumeOrRestartCamera()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-500"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        Putar / Segarkan Kamera
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSwitchCamera()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-100 hover:bg-slate-700"
+                      >
+                        <SwitchCamera className="h-3.5 w-3.5" />
+                        Ganti Kamera
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleAllowSafariCookiesAndPermissions(true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-100 hover:bg-slate-700"
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                        Izinkan Cookies
+                      </button>
+                      <button
+                        type="button"
+                        onClick={openNativeDeviceCamera}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+                      >
+                        <Camera className="h-3.5 w-3.5" />
+                        Kamera Foto Safari
+                      </button>
+                      {inIframe && typeof window !== 'undefined' && (
+                        <a
+                          href={window.location.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-950/60 px-3 py-2 text-xs font-medium text-emerald-200 hover:bg-emerald-900/70"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          Buka Tab Safari
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Live Filter Preset & Fullscreen Controls */}
@@ -1108,6 +1504,17 @@ export function ScannerWorkspace({
                     Potong sesuai kotak
                   </label>
 
+                  {(videoDevices.length > 1 || isSafariBrowser) && (
+                    <button
+                      type="button"
+                      onClick={() => void handleSwitchCamera()}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 whitespace-nowrap"
+                    >
+                      <SwitchCamera className="h-3.5 w-3.5" />
+                      Ganti Kamera
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => setCameraFullscreen((prev) => !prev)}
@@ -1131,8 +1538,9 @@ export function ScannerWorkspace({
               <div className="flex items-center justify-center gap-2.5">
                 <button
                   type="button"
-                  onClick={captureFromCamera}
-                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-teal-600 px-4 py-3 text-sm font-semibold text-white hover:bg-teal-500 sm:flex-none sm:px-6 sm:py-2.5"
+                  disabled={cameraStarting}
+                  onClick={() => void captureFromCamera()}
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-teal-600 px-4 py-3 text-sm font-semibold text-white hover:bg-teal-500 disabled:opacity-50 sm:flex-none sm:px-6 sm:py-2.5"
                 >
                   <Camera className="h-4 w-4 shrink-0" />
                   Ambil Foto ({activeFilterPreset.label})
