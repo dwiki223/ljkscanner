@@ -298,16 +298,16 @@ export function SpreadsheetHubView({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="grid gap-6 lg:grid-cols-12">
+    <div className="space-y-4 sm:space-y-6">
+      <div className="grid gap-4 sm:gap-6 lg:grid-cols-12">
         {/* Google Sheets Real-Time Card */}
-        <section className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-7">
-          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4">
+        <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 lg:col-span-7">
+          <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4 border-b border-slate-200 pb-4">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
                 Integrasi Google Sheets &amp; Drive (Real-Time)
               </h2>
-              <p className="mt-1 text-sm text-slate-600">
+              <p className="mt-1 text-xs sm:text-sm text-slate-600">
                 Hubungkan akun Google Anda agar hasil scan LJK terekam ke Google Sheets dan file data tersinkron ke Google Drive.
               </p>
             </div>
@@ -513,7 +513,7 @@ export function SpreadsheetHubView({
                     value={newSheetTitle}
                     onChange={(e) => setNewSheetTitle(e.target.value)}
                     placeholder="Judul spreadsheet..."
-                    className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                    className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-base sm:text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
                   />
                   <button
                     type="button"
@@ -540,7 +540,7 @@ export function SpreadsheetHubView({
                     value={sheetUrlInput}
                     onChange={(e) => setSheetUrlInput(e.target.value)}
                     placeholder="Tempel URL atau ID Google Sheets..."
-                    className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                    className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-base sm:text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
                   />
                   <button
                     type="button"
@@ -569,7 +569,7 @@ export function SpreadsheetHubView({
                       onChange={(e) =>
                         setFetchedInfo({ ...fetchedInfo, selectedTab: e.target.value })
                       }
-                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-base sm:text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
                     >
                       {fetchedInfo.availableSheets.map((tab) => (
                         <option key={tab} value={tab}>
@@ -580,7 +580,7 @@ export function SpreadsheetHubView({
                     <button
                       type="button"
                       onClick={() => setConfirmAction({ type: 'connect' })}
-                      className="rounded-lg bg-teal-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+                      className="rounded-lg bg-teal-700 px-3.5 py-2 sm:py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
                     >
                       Hubungkan Tab Ini
                     </button>
@@ -592,11 +592,11 @@ export function SpreadsheetHubView({
         </section>
 
         {/* Live Excel (.xlsx) Integration Card */}
-        <section className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-5">
+        <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 lg:col-span-5">
           <h2 className="text-base font-semibold text-slate-900">
             Integrasi File Excel (.xlsx)
           </h2>
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1 text-xs sm:text-sm text-slate-600">
             Hubungkan file Excel lokal untuk pembaruan otomatis setiap scan, atau unduh workbook Excel lengkap dengan rumus rata-rata kelas.
           </p>
 
@@ -641,8 +641,8 @@ export function SpreadsheetHubView({
       </div>
 
       {/* Google Drive Data File Sync & Backup Section */}
-      <section className="rounded-xl border border-slate-200 bg-white p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4">
+      <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4 border-b border-slate-200 pb-4">
           <div className="flex items-start gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-teal-50 text-teal-700">
               <HardDrive className="h-5 w-5" />
@@ -651,7 +651,7 @@ export function SpreadsheetHubView({
               <h2 className="text-base font-semibold text-slate-900">
                 Integrasi File Data Google Drive
               </h2>
-              <p className="mt-1 text-sm text-slate-600">
+              <p className="mt-1 text-xs sm:text-sm text-slate-600">
                 Simpan, sinkronkan otomatis, dan pulihkan file workbook Excel (.xlsx), rekap CSV, serta cadangan lengkap ujian (.json) di Google Drive Anda.
               </p>
             </div>
@@ -739,7 +739,7 @@ export function SpreadsheetHubView({
                 <p className="mt-1 text-xs text-slate-500">
                   Pilih atau buat folder khusus untuk menyimpan file LJKScan.
                 </p>
-                <div className="mt-3 flex gap-2">
+                <div className="mt-3 flex flex-col gap-2 sm:flex-row">
                   <label htmlFor="drive-folder-name" className="sr-only">
                     Nama Folder Google Drive
                   </label>
@@ -749,13 +749,13 @@ export function SpreadsheetHubView({
                     value={driveFolderInput}
                     onChange={(e) => setDriveFolderInput(e.target.value)}
                     placeholder="LJKScan Data"
-                    className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                    className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-base sm:text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
                   />
                   <button
                     type="button"
                     disabled={driveBusy}
                     onClick={handleConnectDriveClick}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                    className="inline-flex justify-center items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
                     {driveConnection ? 'Periksa Folder' : 'Hubungkan Folder'}
@@ -793,7 +793,7 @@ export function SpreadsheetHubView({
                     value={driveExcelNameInput}
                     onChange={(e) => setDriveExcelNameInput(e.target.value)}
                     placeholder={`nilai-ljk-${safeExamSlug}.xlsx`}
-                    className="min-w-[200px] flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
+                    className="w-full sm:w-auto sm:min-w-[200px] sm:flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-base sm:text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
                   />
                   <button
                     type="button"
@@ -1006,7 +1006,7 @@ export function SpreadsheetHubView({
 
       {/* Live Spreadsheet Table Preview */}
       <section className="rounded-xl border border-slate-200 bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 px-6 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4 border-b border-slate-200 px-4 py-3.5 sm:px-6 sm:py-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
               Pratinjau Langsung Data Spreadsheet

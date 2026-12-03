@@ -227,7 +227,7 @@ export async function processLjkImageDataUrl(
         const rot = (((options.rotationDeg ?? 0) % 360) + 360) % 360;
         const swapped = rot === 90 || rot === 270;
 
-        const maxEdge = options.maxEdge ?? 1800;
+        const maxEdge = options.maxEdge ?? 1600;
         const scale = Math.min(1, maxEdge / Math.max(crop.sw, crop.sh));
         const drawW = Math.max(1, Math.round(crop.sw * scale));
         const drawH = Math.max(1, Math.round(crop.sh * scale));
@@ -267,7 +267,7 @@ export async function processLjkImageDataUrl(
           ctx.putImageData(imageData, 0, 0);
         }
 
-        const quality = options.jpegQuality ?? 0.92;
+        const quality = options.jpegQuality ?? 0.85;
         resolve(canvas.toDataURL('image/jpeg', quality));
       } catch {
         resolve(rawDataUrl);
@@ -307,7 +307,7 @@ export async function extractLjkPgCropDataUrl(
       const sw = Math.round(w * 0.52);
       const sh = Math.round(h * 0.60);
 
-      const targetW = Math.min(1400, Math.max(1000, Math.round(sw * 1.5)));
+      const targetW = Math.min(1200, Math.max(900, Math.round(sw * 1.4)));
       const targetH = Math.round((sh / sw) * targetW);
 
       const canvas = document.createElement('canvas');
@@ -323,7 +323,7 @@ export async function extractLjkPgCropDataUrl(
       ctx.fillRect(0, 0, targetW, targetH);
       ctx.drawImage(img, sx, sy, sw, sh, 0, 0, targetW, targetH);
 
-      resolve(canvas.toDataURL('image/jpeg', 0.9));
+      resolve(canvas.toDataURL('image/jpeg', 0.85));
     };
     img.onerror = () => resolve(null);
     img.src = imageDataUrl;

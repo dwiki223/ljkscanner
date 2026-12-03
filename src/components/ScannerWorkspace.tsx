@@ -81,8 +81,14 @@ export function ScannerWorkspace({
   onGoToSpreadsheet,
 }: ScannerWorkspaceProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+
+  const isIosDevice =
+    typeof navigator !== 'undefined' &&
+    (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 
   const [rawImageUrl, setRawImageUrl] = useState<string | null>(null);
   const [stagedImageUrl, setStagedImageUrl] = useState<string | null>(null);
@@ -127,6 +133,33 @@ export function ScannerWorkspace({
     }
   }, [student?.id]);
 
+  // Attach MediaStream reliably after React mounts <video> (essential for iOS Safari / WebKit)
+  useEffect(() => {
+    if (!cameraActive || !streamRef.current || !videoRef.current) return;
+    const video = videoRef.current;
+    const stream = streamRef.current;
+
+    video.muted = true;
+    video.defaultMuted = true;
+    video.playsInline = true;
+    video.setAttribute('playsinline', 'true');
+    video.setAttribute('webkit-playsinline', 'true');
+    video.srcObject = stream;
+
+    const tryPlay = () => {
+      void video.play().catch(() => {
+        // Ignore play interruption; metadata event or user tap handles playback
+      });
+    };
+
+    video.onloadedmetadata = tryPlay;
+    tryPlay();
+
+    return () => {
+      video.onloadedmetadata = null;
+    };
+  }, [cameraActive]);
+
   // Stop camera stream on unmount
   useEffect(() => {
     return () => {
@@ -141,29 +174,97 @@ export function ScannerWorkspace({
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
     setCameraFullscreen(false);
     setCameraActive(false);
+  };
+
+  const openNativeDeviceCamera = () => {
+    setCameraError(null);
+    setScanError(null);
+    nativeCameraInputRef.current?.click();
   };
 
   const startCamera = async () => {
     setCameraError(null);
     setScanError(null);
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } },
-      });
-      streamRef.current = stream;
-      setCameraActive(true);
-      requestAnimationFrame(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-        }
-      });
-    } catch {
+
+    // Synchronous check before any await so iOS user-activation gesture is preserved
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      if (isIosDevice) {
+        nativeCameraInputRef.current?.click();
+      }
       setCameraError(
-        'Kamera tidak tersedia atau izin kamera ditolak. Anda dapat mengunggah foto LJK sebagai gantinya.',
+        'Kamera browser langsung tidak tersedia di mode/peramban ini. Gunakan tombol "Kamera Perangkat (iPhone/HP)" untuk memotret langsung.',
       );
+      return;
     }
+
+    const constraintAttempts: MediaStreamConstraints[] = [
+      {
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+        },
+        audio: false,
+      },
+      {
+        video: { facingMode: 'environment' },
+        audio: false,
+      },
+      {
+        video: true,
+        audio: false,
+      },
+    ];
+
+    let stream: MediaStream | null = null;
+    let lastErr: unknown = null;
+
+    for (const constraints of constraintAttempts) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        break;
+      } catch (err: unknown) {
+        lastErr = err;
+        const name = err instanceof Error ? err.name : '';
+        // If user explicitly denied permission or iframe blocks camera, stop trying constraints
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+          break;
+        }
+      }
+    }
+
+    if (!stream) {
+      const errName = lastErr instanceof Error ? lastErr.name : '';
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        setCameraError(
+          isIosDevice
+            ? 'Izin kamera live diblokir oleh Safari/iOS atau iframe. Izinkan kamera di Pengaturan Safari, atau tekan "Kamera iPhone/iPad" di bawah untuk memotret langsung.'
+            : 'Izin kamera ditolak oleh browser. Izinkan akses kamera atau gunakan tombol Kamera Perangkat / Unggah LJK.',
+        );
+      } else {
+        setCameraError(
+          isIosDevice
+            ? 'Kamera live tidak dapat dibuka pada peramban iOS ini. Tekan tombol "Kamera iPhone/iPad" untuk mengambil foto LJK langsung.'
+            : 'Kamera tidak tersedia atau sedang dipakai aplikasi lain. Anda dapat memakai Kamera Perangkat atau mengunggah foto LJK.',
+        );
+      }
+      return;
+    }
+
+    streamRef.current = stream;
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setCameraFullscreen(true);
+    }
+    setCameraActive(true);
   };
 
   const applyFilterToRaw = async (
@@ -193,14 +294,20 @@ export function ScannerWorkspace({
     const video = videoRef.current;
     if (!video) return;
     setScanError(null);
+    if (video.videoWidth === 0 || video.videoHeight === 0 || video.readyState < 2) {
+      setCameraError('Kamera masih menyiapkan gambar. Tunggu 1 detik lalu tekan Ambil Foto lagi.');
+      return;
+    }
     try {
       const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth || 1280;
-      canvas.height = video.videoHeight || 960;
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const rawCapture = canvas.toDataURL('image/jpeg', 0.94);
+      const rawCapture = canvas.toDataURL('image/jpeg', 0.92);
 
       const customCrop = cropCameraToFrame
         ? computeVisibleCoverCropRect(
@@ -428,19 +535,18 @@ export function ScannerWorkspace({
                   cropToLjkFrame: false,
                   rotationDeg: 0,
                   maxEdge: 1280,
-                  jpegQuality: 0.72,
+                  jpegQuality: 0.74,
                 });
           const compactBody = {
             ...baseBody,
             imageBase64: compactImg,
-            pgCropBase64: uploadPgCrop || undefined,
+            pgCropBase64: undefined,
             mimeType: stagedMimeType === 'application/pdf' ? 'application/pdf' : 'image/jpeg',
           };
-          if (estimateJsonPayloadBytes(compactBody) > MAX_SERVERLESS_PAYLOAD_BYTES) {
-            return { ...compactBody, pgCropBase64: undefined };
-          }
           return compactBody;
         },
+        fetch,
+        () => setScanStageText('Mencoba ulang koneksi AI...'),
       );
 
       if (!response.ok) {
@@ -703,127 +809,149 @@ export function ScannerWorkspace({
   const isPassed = res ? normalized100 >= examConfig.passingGrade : false;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* Active Student Header */}
-      <section className="rounded-xl border border-slate-200 bg-white p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p className="text-xs font-medium text-teal-700">
+      <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between sm:gap-4">
+          <div className="min-w-0">
+            <p className="truncate text-xs font-medium text-teal-700">
               {examConfig.subject} · {examConfig.title}
             </p>
-            <h1 className="mt-1 text-xl font-bold tracking-tight text-slate-900">
+            <h1 className="mt-0.5 truncate text-lg font-bold tracking-tight text-slate-900 sm:mt-1 sm:text-xl">
               {student.name}
             </h1>
-            <p className="mt-1 font-mono text-xs text-slate-500 tabular-nums">
+            <p className="mt-0.5 font-mono text-xs text-slate-500 tabular-nums sm:mt-1">
               NIS {student.nis} · Kelas {student.className}
               {student.syncedToSheetAt && (
-                <> · Terekam Sheets {new Date(student.syncedToSheetAt).toLocaleTimeString('id-ID')}</>
+                <> · Sheets {new Date(student.syncedToSheetAt).toLocaleTimeString('id-ID')}</>
               )}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-2.5">
             {sheetConnection && hasGoogleToken ? (
               <button
                 type="button"
                 disabled={!res || isSyncingSheet}
                 onClick={() => setConfirmSheetWriteOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
               >
-                <RefreshCw className="h-3.5 w-3.5" />
-                Rekam ke Google Sheets
+                <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Rekam Sheets</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={onGoToSpreadsheet}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
               >
-                <FileSpreadsheet className="h-3.5 w-3.5" />
-                Hubungkan Google Sheets
+                <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Google Sheets</span>
               </button>
             )}
 
             <button
               type="button"
               onClick={onDownloadExcel}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
-              <Download className="h-3.5 w-3.5" />
-              Ekspor Excel (.xlsx)
+              <Download className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Ekspor Excel</span>
             </button>
           </div>
         </div>
 
         {/* Upload & Scan Controls */}
-        <div className="mt-5 border-t border-slate-200 pt-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
+        <div className="mt-4 border-t border-slate-200 pt-4 sm:mt-5 sm:pt-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/jpeg,image/png,image/webp,application/pdf"
+                accept="image/*,application/pdf"
                 className="hidden"
                 onChange={(e) => {
                   handleFileUpload(e.target.files?.[0]);
                   e.target.value = '';
                 }}
               />
-              <button
-                type="button"
-                aria-label="Unggah Foto atau PDF LJK"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                Unggah LJK
-              </button>
+              <input
+                ref={nativeCameraInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => {
+                  handleFileUpload(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
+              />
 
               {!cameraActive ? (
                 <button
                   type="button"
                   aria-label="Buka Kamera Langsung"
                   onClick={startCamera}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2.5 sm:py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
                 >
-                  <Camera className="h-3.5 w-3.5" />
-                  Kamera
+                  <Camera className="h-3.5 w-3.5 shrink-0 text-teal-700" />
+                  Kamera Live
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={stopCamera}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 sm:py-2 text-xs font-semibold text-red-700 hover:bg-red-100 whitespace-nowrap"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-3.5 w-3.5 shrink-0" />
                   Tutup Kamera
                 </button>
               )}
 
               <button
                 type="button"
-                onClick={handleGenerateDemoSheet}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+                aria-label="Kamera Native Perangkat (iPhone/iPad/HP)"
+                onClick={openNativeDeviceCamera}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2.5 sm:py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
               >
-                <Sparkles className="h-3.5 w-3.5 text-teal-700" />
+                <Camera className="h-3.5 w-3.5 shrink-0" />
+                {isIosDevice ? 'Kamera iPhone/iPad' : 'Kamera HP'}
+              </button>
+
+              <button
+                type="button"
+                aria-label="Unggah Foto atau PDF LJK"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2.5 sm:py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <Upload className="h-3.5 w-3.5 shrink-0" />
+                Unggah LJK
+              </button>
+
+              <button
+                type="button"
+                onClick={handleGenerateDemoSheet}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 sm:py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+              >
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-teal-700" />
                 Sampel LJK
               </button>
 
               <button
                 type="button"
                 onClick={() => setFormatModalOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2.5 sm:py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
               >
-                <LayoutTemplate className="h-3.5 w-3.5 text-teal-700" />
+                <LayoutTemplate className="h-3.5 w-3.5 shrink-0 text-teal-700" />
                 Format LJK
               </button>
 
               <button
                 type="button"
                 onClick={handleDownloadBlankTemplate}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2.5 sm:py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 whitespace-nowrap"
               >
-                <Printer className="h-3.5 w-3.5" />
+                <Printer className="h-3.5 w-3.5 shrink-0" />
                 Unduh Kosong
               </button>
             </div>
@@ -832,7 +960,7 @@ export function ScannerWorkspace({
               type="button"
               disabled={!stagedImageUrl || isScanning}
               onClick={handleRunOcrScan}
-              className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-teal-700 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto sm:py-2.5 whitespace-nowrap"
             >
               {isScanning ? (
                 <>
@@ -849,9 +977,20 @@ export function ScannerWorkspace({
           </div>
 
           {cameraError && (
-            <p role="alert" className="mt-3 text-xs font-medium text-red-600">
-              {cameraError}
-            </p>
+            <div
+              role="alert"
+              className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900"
+            >
+              <span className="flex-1 min-w-[200px]">{cameraError}</span>
+              <button
+                type="button"
+                onClick={openNativeDeviceCamera}
+                className="inline-flex items-center gap-1.5 rounded-md bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                {isIosDevice ? 'Buka Kamera iPhone/iPad' : 'Buka Kamera Perangkat'}
+              </button>
+            </div>
           )}
           {scanError && (
             <div
@@ -883,15 +1022,15 @@ export function ScannerWorkspace({
           <div
             className={
               cameraFullscreen
-                ? 'fixed inset-0 z-50 flex flex-col bg-slate-950'
-                : 'mt-5 overflow-hidden rounded-xl border border-slate-200 bg-slate-950'
+                ? 'fixed inset-0 z-50 flex h-[100dvh] flex-col bg-slate-950'
+                : 'mt-4 overflow-hidden rounded-xl border border-slate-200 bg-slate-950 sm:mt-5'
             }
           >
             <div
               className={`relative w-full overflow-hidden bg-black ${
                 cameraFullscreen
                   ? 'flex-1 min-h-0'
-                  : 'h-[48vh] min-h-[380px] max-h-[640px]'
+                  : 'h-[50dvh] min-h-[280px] max-h-[620px] sm:h-[48vh] sm:min-h-[380px]'
               }`}
             >
               <video
@@ -909,37 +1048,37 @@ export function ScannerWorkspace({
               >
                 <div className="relative h-[95%] w-[96%] rounded-sm border-2 border-emerald-400/80 shadow-[0_0_0_9999px_rgba(2,6,23,0.35)]">
                   {/* 4 Prominent Registration Corner Brackets */}
-                  <span className="absolute -left-0.5 -top-0.5 h-8 w-8 border-l-4 border-t-4 border-emerald-400" />
-                  <span className="absolute -right-0.5 -top-0.5 h-8 w-8 border-r-4 border-t-4 border-emerald-400" />
-                  <span className="absolute -bottom-0.5 -left-0.5 h-8 w-8 border-b-4 border-l-4 border-emerald-400" />
-                  <span className="absolute -bottom-0.5 -right-0.5 h-8 w-8 border-b-4 border-r-4 border-emerald-400" />
+                  <span className="absolute -left-0.5 -top-0.5 h-6 w-6 border-l-4 border-t-4 border-emerald-400 sm:h-8 sm:w-8" />
+                  <span className="absolute -right-0.5 -top-0.5 h-6 w-6 border-r-4 border-t-4 border-emerald-400 sm:h-8 sm:w-8" />
+                  <span className="absolute -bottom-0.5 -left-0.5 h-6 w-6 border-b-4 border-l-4 border-emerald-400 sm:h-8 sm:w-8" />
+                  <span className="absolute -bottom-0.5 -right-0.5 h-6 w-6 border-b-4 border-r-4 border-emerald-400 sm:h-8 sm:w-8" />
 
                   {/* Center Fold Divider matching LJK Sumatif 2-half sheet */}
                   <div className="absolute inset-y-2 left-1/2 w-px -translate-x-1/2 border-l-2 border-dashed border-emerald-300/75" />
 
-                  <div className="flex h-full w-full justify-between p-2.5 text-[11px] font-semibold tracking-wide text-emerald-100">
-                    <span className="h-fit rounded bg-slate-950/70 px-2.5 py-1">
-                      KIRI: Identitas &amp; Pilihan Ganda
+                  <div className="flex h-full w-full justify-between gap-2 p-1.5 text-[10px] font-semibold tracking-wide text-emerald-100 sm:p-2.5 sm:text-[11px]">
+                    <span className="h-fit rounded bg-slate-950/75 px-2 py-0.5 sm:px-2.5 sm:py-1">
+                      KIRI: Identitas &amp; PG
                     </span>
-                    <span className="h-fit rounded bg-slate-950/70 px-2.5 py-1">
-                      KANAN: Jawaban Essay Bergaris
+                    <span className="h-fit rounded bg-slate-950/75 px-2 py-0.5 text-right sm:px-2.5 sm:py-1">
+                      KANAN: Essay
                     </span>
                   </div>
 
-                  <p className="absolute bottom-2.5 left-1/2 -translate-x-1/2 rounded bg-slate-950/80 px-3 py-1 text-xs font-medium text-emerald-200 whitespace-nowrap">
-                    Paskan kertas LJK memenuhi seluruh kotak hijau kamera
+                  <p className="absolute bottom-2 left-2 right-2 mx-auto w-fit max-w-full rounded bg-slate-950/80 px-2.5 py-1 text-center text-[11px] font-medium text-emerald-200 sm:bottom-2.5 sm:px-3 sm:text-xs">
+                    Paskan kertas LJK memenuhi kotak hijau
                   </p>
                 </div>
               </div>
             </div>
 
             {/* Live Filter Preset & Fullscreen Controls */}
-            <div className="border-t border-slate-800 bg-slate-900 px-4 py-3 text-xs text-slate-200 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1.5 mr-1 text-[11px] font-semibold text-emerald-300">
+            <div className="border-t border-slate-800 bg-slate-900 px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-xs text-slate-200 space-y-2.5 sm:px-4 sm:space-y-3">
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-3">
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
+                  <span className="inline-flex shrink-0 items-center gap-1 mr-1 text-[11px] font-semibold text-emerald-300">
                     <SlidersHorizontal className="h-3.5 w-3.5" />
-                    Filter LJK:
+                    Filter:
                   </span>
                   {LJK_FILTER_PRESETS.map((preset) => (
                     <button
@@ -947,7 +1086,7 @@ export function ScannerWorkspace({
                       type="button"
                       aria-pressed={activeFilter === preset.id}
                       onClick={() => setActiveFilter(preset.id)}
-                      className={`rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      className={`shrink-0 rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                         activeFilter === preset.id
                           ? 'bg-emerald-600 text-white font-semibold'
                           : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
@@ -958,7 +1097,7 @@ export function ScannerWorkspace({
                   ))}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end sm:gap-3">
                   <label className="inline-flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
                     <input
                       type="checkbox"
@@ -966,7 +1105,7 @@ export function ScannerWorkspace({
                       onChange={(e) => setCropCameraToFrame(e.target.checked)}
                       className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-800 text-emerald-500"
                     />
-                    Potong otomatis sesuai kotak LJK
+                    Potong sesuai kotak
                   </label>
 
                   <button
@@ -977,35 +1116,35 @@ export function ScannerWorkspace({
                     {cameraFullscreen ? (
                       <>
                         <Minimize2 className="h-3.5 w-3.5" />
-                        Keluar Layar Penuh
+                        Kecilkan
                       </>
                     ) : (
                       <>
                         <Maximize2 className="h-3.5 w-3.5" />
-                        Kamera Layar Penuh
+                        Layar Penuh
                       </>
                     )}
                   </button>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-center gap-3">
+              <div className="flex items-center justify-center gap-2.5">
                 <button
                   type="button"
                   onClick={captureFromCamera}
-                  className="inline-flex items-center gap-2 rounded-lg bg-teal-600 px-6 py-2.5 text-sm font-semibold text-white hover:bg-teal-500"
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-teal-600 px-4 py-3 text-sm font-semibold text-white hover:bg-teal-500 sm:flex-none sm:px-6 sm:py-2.5"
                 >
-                  <Camera className="h-4 w-4" />
-                  Ambil Foto LJK ({activeFilterPreset.label})
+                  <Camera className="h-4 w-4 shrink-0" />
+                  Ambil Foto ({activeFilterPreset.label})
                 </button>
                 {cameraFullscreen && (
                   <button
                     type="button"
                     onClick={stopCamera}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-950/60 px-4 py-2.5 text-sm font-semibold text-red-200 hover:bg-red-900/70"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-red-500/40 bg-red-950/60 px-3.5 py-3 text-sm font-semibold text-red-200 hover:bg-red-900/70 sm:py-2.5"
                   >
                     <X className="h-4 w-4" />
-                    Tutup Kamera
+                    <span className="hidden sm:inline">Tutup Kamera</span>
                   </button>
                 )}
               </div>
@@ -1014,37 +1153,37 @@ export function ScannerWorkspace({
         )}
       </section>
 
-      {/* Score Summary Strip (Flat 4-Column Hairline Grid) */}
+      {/* Score Summary Strip (Hairline Grid) */}
       {res && (
         <section
           aria-label="Ringkasan Nilai Siswa"
-          className="grid grid-cols-2 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white sm:grid-cols-4 sm:divide-x sm:divide-y-0"
+          className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-200 bg-slate-200 sm:grid-cols-4"
         >
-          <div className="p-5">
+          <div className="bg-white p-3.5 sm:p-5">
             <p className="text-xs text-slate-500">Skor Pilihan Ganda</p>
-            <p className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            <p className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums sm:text-2xl">
               {res.pgScore}
-              <span className="text-sm font-normal text-slate-400"> / {pgMax}</span>
+              <span className="text-xs font-normal text-slate-400 sm:text-sm"> / {pgMax}</span>
             </p>
           </div>
-          <div className="p-5">
+          <div className="bg-white p-3.5 sm:p-5">
             <p className="text-xs text-slate-500">Skor Essay</p>
-            <p className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            <p className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums sm:text-2xl">
               {res.essayScore}
-              <span className="text-sm font-normal text-slate-400"> / {essayMax}</span>
+              <span className="text-xs font-normal text-slate-400 sm:text-sm"> / {essayMax}</span>
             </p>
           </div>
-          <div className="p-5">
+          <div className="bg-white p-3.5 sm:p-5">
             <p className="text-xs text-slate-500">Total Skor</p>
-            <p className="mt-1 font-mono text-2xl font-bold text-teal-700 tabular-nums">
+            <p className="mt-1 font-mono text-xl font-bold text-teal-700 tabular-nums sm:text-2xl">
               {res.totalScore}
-              <span className="text-sm font-normal text-slate-400"> / {res.maxTotalScore}</span>
+              <span className="text-xs font-normal text-slate-400 sm:text-sm"> / {res.maxTotalScore}</span>
             </p>
           </div>
-          <div className="p-5">
+          <div className="bg-white p-3.5 sm:p-5">
             <p className="text-xs text-slate-500">Nilai Akhir (KKM {examConfig.passingGrade})</p>
-            <div className="mt-1 flex items-baseline gap-2.5">
-              <span className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            <div className="mt-1 flex items-baseline gap-2">
+              <span className="font-mono text-xl font-bold text-slate-900 tabular-nums sm:text-2xl">
                 {normalized100}
               </span>
               <span
@@ -1062,13 +1201,13 @@ export function ScannerWorkspace({
       {/* Split Preview + Detailed Grading */}
       <div className="grid gap-6 xl:grid-cols-12">
         {/* Left: Scanned Sheet Preview */}
-        <section className="rounded-xl border border-slate-200 bg-white p-5 xl:col-span-5">
+        <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 xl:col-span-5">
           <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-3">
             <h2 className="text-sm font-semibold text-slate-900">
               Pratinjau Lembar Jawaban
             </h2>
             {res?.detectedSheetName && (
-              <span className="text-xs text-slate-500 truncate max-w-[200px]">
+              <span className="text-xs text-slate-500 truncate max-w-[160px] sm:max-w-[200px]">
                 OCR Nama: {res.detectedSheetName}
               </span>
             )}
@@ -1076,7 +1215,7 @@ export function ScannerWorkspace({
 
           {stagedImageUrl ? (
             stagedMimeType === 'application/pdf' ? (
-              <div className="mt-4 flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-slate-200 bg-slate-50 p-6 text-center">
+              <div className="mt-4 flex min-h-[240px] sm:min-h-[320px] flex-col items-center justify-center rounded-lg border border-slate-200 bg-slate-50 p-6 text-center">
                 <FileText className="h-10 w-10 text-teal-700" />
                 <p className="mt-3 text-sm font-semibold text-slate-900">
                   {stagedFileName || 'Lembar Jawaban (PDF)'}
@@ -1092,7 +1231,7 @@ export function ScannerWorkspace({
                     src={stagedImageUrl}
                     alt={`Lembar jawaban ${student.name}`}
                     referrerPolicy="no-referrer"
-                    className="max-h-[540px] w-full object-contain"
+                    className="max-h-[400px] sm:max-h-[540px] w-full object-contain"
                   />
                 </div>
 
@@ -1112,7 +1251,7 @@ export function ScannerWorkspace({
                           setRotationDeg(nextRot);
                           void applyFilterToRaw(rawImageUrl, activeFilter, nextRot, false);
                         }}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 sm:px-2 sm:py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
                       >
                         <RotateCw className="h-3 w-3" />
                         Putar 90°
@@ -1129,7 +1268,7 @@ export function ScannerWorkspace({
                             setActiveFilter(preset.id);
                             void applyFilterToRaw(rawImageUrl, preset.id, rotationDeg, false);
                           }}
-                          className={`rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                          className={`rounded-md px-2.5 py-2 sm:py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                             activeFilter === preset.id
                               ? 'bg-teal-700 text-white font-semibold'
                               : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
@@ -1150,7 +1289,7 @@ export function ScannerWorkspace({
                 e.preventDefault();
                 handleFileUpload(e.dataTransfer.files?.[0]);
               }}
-              className="mt-4 flex min-h-[360px] flex-col items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50 p-6 text-center"
+              className="mt-4 flex min-h-[240px] sm:min-h-[360px] flex-col items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50 p-5 sm:p-6 text-center"
             >
               <Upload className="h-8 w-8 text-slate-400" />
               <p className="mt-3 text-sm font-medium text-slate-800">
@@ -1172,10 +1311,10 @@ export function ScannerWorkspace({
         </section>
 
         {/* Right: PG + Essay Detailed Breakdown */}
-        <section className="space-y-6 xl:col-span-7">
+        <section className="space-y-4 sm:space-y-6 xl:col-span-7">
           {/* PG Breakdown */}
           <div className="rounded-xl border border-slate-200 bg-white">
-            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3.5 sm:px-5 sm:py-4">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">
                   Hasil Pilihan Ganda ({examConfig.pgQuestions.length} Soal)
@@ -1185,7 +1324,7 @@ export function ScannerWorkspace({
                 </p>
               </div>
               {res && (
-                <span className="font-mono text-xs font-semibold text-slate-700 tabular-nums">
+                <span className="shrink-0 font-mono text-xs font-semibold text-slate-700 tabular-nums">
                   {res.pgResults.filter((r) => r.isCorrect).length}/{res.pgResults.length} benar
                 </span>
               )}
@@ -1200,10 +1339,10 @@ export function ScannerWorkspace({
                 {res.pgResults.map((item) => (
                   <div
                     key={item.number}
-                    className="flex flex-wrap items-center justify-between gap-3 px-5 py-2.5"
+                    className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 sm:px-5"
                   >
-                    <div className="flex items-center gap-3">
-                      <span className="w-8 font-mono text-xs font-semibold text-slate-500 tabular-nums">
+                    <div className="flex items-center gap-2.5 sm:gap-3">
+                      <span className="w-7 font-mono text-xs font-semibold text-slate-500 tabular-nums sm:w-8">
                         #{String(item.number).padStart(2, '0')}
                       </span>
                       <div className="flex items-center gap-1">
@@ -1216,7 +1355,7 @@ export function ScannerWorkspace({
                               type="button"
                               onClick={() => handleOverridePG(item.number, opt)}
                               aria-label={`Ubah jawaban soal ${item.number} menjadi ${opt}`}
-                              className={`h-7 w-7 rounded-md font-mono text-xs font-semibold transition-colors ${
+                              className={`h-8 w-8 rounded-md font-mono text-xs font-semibold transition-colors sm:h-7 sm:w-7 ${
                                 isSelected
                                   ? item.isCorrect
                                     ? 'bg-emerald-700 text-white'
@@ -1233,12 +1372,12 @@ export function ScannerWorkspace({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-4 text-xs">
+                    <div className="flex items-center gap-3 text-xs sm:gap-4">
                       <span className="font-mono text-slate-500">
                         Kunci: <strong className="text-slate-900">{item.correctAnswer}</strong>
                       </span>
                       <span
-                        className={`inline-flex w-16 items-center gap-1 font-medium ${
+                        className={`inline-flex w-14 items-center gap-1 font-medium sm:w-16 ${
                           item.isCorrect ? 'text-emerald-700' : 'text-red-600'
                         }`}
                       >
@@ -1254,7 +1393,7 @@ export function ScannerWorkspace({
                           </>
                         )}
                       </span>
-                      <span className="w-12 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                      <span className="w-10 text-right font-mono font-semibold text-slate-900 tabular-nums sm:w-12">
                         +{item.score}
                       </span>
                     </div>
@@ -1319,7 +1458,7 @@ export function ScannerWorkspace({
                   const missing = er.missingKeywords ?? [];
 
                   return (
-                    <div key={er.number} className="p-5 space-y-3">
+                    <div key={er.number} className="p-4 sm:p-5 space-y-3">
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
@@ -1358,7 +1497,7 @@ export function ScannerWorkspace({
                                 Number(e.target.value) || 0,
                               )
                             }
-                            className="w-20 rounded-lg border border-slate-200 px-2.5 py-1 text-right font-mono text-sm font-semibold text-slate-900 tabular-nums focus:border-teal-600 focus:outline-none"
+                            className="w-20 rounded-lg border border-slate-200 px-2.5 py-1 text-right font-mono text-base sm:text-sm font-semibold text-slate-900 tabular-nums focus:border-teal-600 focus:outline-none"
                           />
                           <span className="font-mono text-xs text-slate-500 tabular-nums">
                             / {er.maxWeight}
@@ -1380,7 +1519,7 @@ export function ScannerWorkspace({
                           onChange={(e) =>
                             handleOverrideEssayText(er.number, e.target.value)
                           }
-                          className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+                          className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-base sm:text-xs leading-relaxed text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
                         />
                       </div>
 

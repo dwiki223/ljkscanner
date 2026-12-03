@@ -271,6 +271,7 @@ export async function postApiJsonWithRecovery<T = Record<string, unknown>>(
   body: Record<string, unknown>,
   buildCompactFallbackBody?: () => Promise<Record<string, unknown>>,
   fetchImpl: typeof fetch = fetch,
+  onRetryAttempt?: () => void,
 ): Promise<{ response: Response; payload: T }> {
   const candidateUrls = resolveApiCandidateUrls(url);
   const healthUrls = resolveApiCandidateUrls('/api/health');
@@ -294,7 +295,18 @@ export async function postApiJsonWithRecovery<T = Record<string, unknown>>(
   let firstErr: unknown;
   for (let i = 0; i < candidateUrls.length; i++) {
     try {
-      return await sendOnce(candidateUrls[i], body);
+      const result = await sendOnce(candidateUrls[i], body);
+      if (
+        result.response.status === 502 ||
+        result.response.status === 503 ||
+        result.response.status === 504
+      ) {
+        onRetryAttempt?.();
+        await new Promise((r) => setTimeout(r, 1800));
+        const retryBody = buildCompactFallbackBody ? await buildCompactFallbackBody() : body;
+        return await sendOnce(candidateUrls[i], retryBody);
+      }
+      return result;
     } catch (err: unknown) {
       firstErr = err;
       const msg = extractReadableErrorMessage(err, '');

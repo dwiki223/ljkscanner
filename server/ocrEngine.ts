@@ -162,13 +162,44 @@ function isQuotaExhaustedError(rawMsg: string): boolean {
   );
 }
 
+function isDailyQuotaError(rawMsg: string): boolean {
+  const lower = rawMsg.toLowerCase();
+  return (
+    rawMsg.includes('GenerateRequestsPerDay') ||
+    lower.includes('perday') ||
+    lower.includes('daily') ||
+    lower.includes('exceeded your current quota')
+  );
+}
+
+function isTransientUpstreamError(rawMsg: string): boolean {
+  const lower = rawMsg.toLowerCase();
+  return (
+    rawMsg.includes('503') ||
+    rawMsg.includes('502') ||
+    rawMsg.includes('504') ||
+    rawMsg.includes('500') ||
+    rawMsg.includes('UNAVAILABLE') ||
+    rawMsg.includes('DEADLINE_EXCEEDED') ||
+    rawMsg.includes('INTERNAL') ||
+    lower.includes('overloaded') ||
+    lower.includes('temporarily unavailable') ||
+    lower.includes('fetch failed') ||
+    lower.includes('econnreset') ||
+    lower.includes('etimedout') ||
+    lower.includes('socket hang up') ||
+    rawMsg.includes('OCR_TIMEOUT_') ||
+    rawMsg.includes('ESSAY_TIMEOUT_')
+  );
+}
+
 function isInvalidApiKeyError(rawMsg: string): boolean {
   const lower = rawMsg.toLowerCase();
   return (
     rawMsg.includes('API_KEY_INVALID') ||
     lower.includes('api key not valid') ||
     lower.includes('api key expired') ||
-    lower.includes('permission_denied') && lower.includes('api key')
+    (lower.includes('permission_denied') && lower.includes('api key'))
   );
 }
 
@@ -177,10 +208,17 @@ function parseQuotaRetryMs(rawMsg: string): number {
   if (match && match[1]) {
     const sec = Number(match[1]);
     if (Number.isFinite(sec) && sec > 0) {
-      return Math.min(30 * 60 * 1000, Math.max(60 * 1000, sec * 1000));
+      return isDailyQuotaError(rawMsg)
+        ? Math.min(30 * 60 * 1000, Math.max(60 * 1000, sec * 1000))
+        : Math.min(60 * 1000, Math.max(5 * 1000, sec * 1000));
     }
   }
-  return 15 * 60 * 1000;
+  return isDailyQuotaError(rawMsg) ? 10 * 60 * 1000 : 15 * 1000;
+}
+
+function sleepWithJitter(baseMs: number): Promise<void> {
+  const jitter = Math.floor(Math.random() * 250);
+  return new Promise((resolve) => setTimeout(resolve, baseMs + jitter));
 }
 
 export function evaluateKeywordsMatch(
@@ -350,9 +388,10 @@ Kembalikan HANYA JSON sesuai schema:
     thinkingLevel: ThinkingLevel;
     timeoutMs: number;
   }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 15000 },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 14000 },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 12000 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.MEDIUM, timeoutMs: 24000 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 20000 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 22000 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 18000 },
   ];
 
   const availableGradingModels = gradingModels.filter((c) => !isModelInCooldown(c.model));
@@ -370,7 +409,7 @@ Kembalikan HANYA JSON sesuai schema:
   for (let i = 0; i < activeGradingModels.length; i++) {
     const cand = activeGradingModels[i];
     if (skippedExhaustedModels.has(cand.model)) continue;
-    if (i > 0 && Date.now() - essayLoopStart > 38000) break;
+    if (i > 0 && Date.now() - essayLoopStart > 45000) break;
 
     const t0 = Date.now();
     try {
@@ -427,26 +466,25 @@ Kembalikan HANYA JSON sesuai schema:
         throw err;
       }
       if (isQuotaExhaustedError(msg)) {
-        skippedExhaustedModels.add(cand.model);
+        if (isDailyQuotaError(msg)) {
+          skippedExhaustedModels.add(cand.model);
+        }
         modelCooldownUntil.set(cand.model, Date.now() + parseQuotaRetryMs(msg));
-        console.log(`[ESSAY-AI] quota exceeded on ${cand.model}; trying fallback model`);
+        console.log(`[ESSAY-AI] rate/quota on ${cand.model}; trying fallback model`);
+        await sleepWithJitter(700);
         continue;
       }
-      const isTimeout = msg.includes('ESSAY_TIMEOUT_');
-      if (isTimeout || msg.includes('404') || msg.includes('NOT_FOUND')) {
+      if (msg.includes('404') || msg.includes('NOT_FOUND')) {
         skippedExhaustedModels.add(cand.model);
       }
-      const isTransient =
-        msg.includes('503') ||
-        msg.includes('UNAVAILABLE') ||
-        msg.includes('overloaded') ||
-        isTimeout;
-      if (!isTransient) {
-        console.warn(
-          `[ESSAY-AI] model=${cand.model} failed: ${formatServerErrorMessage(err, 'Unknown error')}`,
-        );
-        if (i === activeGradingModels.length - 1) break;
+      if (isTransientUpstreamError(msg) && i < activeGradingModels.length - 1) {
+        await sleepWithJitter(750 * (i + 1));
+        continue;
       }
+      console.warn(
+        `[ESSAY-AI] model=${cand.model} failed: ${formatServerErrorMessage(err, 'Unknown error')}`,
+      );
+      if (i === activeGradingModels.length - 1) break;
     }
   }
 
@@ -663,8 +701,24 @@ Aturan pembacaan bulatan PG yang SANGAT PENTING:
       ? 'Anda diberikan 2 gambar: Gambar 1 adalah lembar LJK utuh; Gambar 2 adalah PERBESARAN detail bagian Pilihan Ganda (A. JAWABAN SOAL PILIHAN GANDA). Gunakan Gambar 2 yang beresolusi lebih besar untuk memverifikasi setiap bulatan PG dengan akurasi maksimal, dan Gambar 1 untuk Nama, NIS, serta jawaban Essay.'
       : 'Anda diberikan 1 gambar/PDF lembar LJK utuh.';
 
-    const promptText = `Anda adalah mesin OMR (Optical Mark Recognition) & OCR presisi tinggi untuk Lembar Jawaban Komputer (LJK).
+    const dualImagePrompt = `Anda adalah mesin OMR (Optical Mark Recognition) & OCR presisi tinggi untuk Lembar Jawaban Komputer (LJK).
 ${dualImageNote}
+Referensi siswa terpilih: ${studentName || '-'} (NIS: ${studentNis || '-'}).
+
+Aturan ketat anti-halusinasi:
+- HANYA laporkan bulatan PG yang benar-benar terisi/dihitamkan dan teks essay yang benar-benar tertulis pada lembar jawaban.
+- JANGAN menukar huruf A/B/C/D${pgOptionsCount === 5 ? '/E' : ''} — selalu pastikan lewat posisi ke-1..ke-${pgOptionsCount} dari kiri tepat di sebelah nomor soal.
+- Jika kosong pada nomor tertentu, isi filledBubbleIndex=0, answer="", confidence="low".
+
+Tugas Anda:
+1. Baca nama siswa (NAMA) dan Nomor Peserta / NIS jika tertera (kosongkan "" jika tidak tertulis).
+2. ${pgInstructions}
+3. ${essayOcrInstructions}
+
+Kembalikan HANYA JSON sesuai schema.`;
+
+    const singleImagePrompt = `Anda adalah mesin OMR (Optical Mark Recognition) & OCR presisi tinggi untuk Lembar Jawaban Komputer (LJK).
+Anda diberikan 1 gambar/PDF lembar LJK utuh.
 Referensi siswa terpilih: ${studentName || '-'} (NIS: ${studentNis || '-'}).
 
 Aturan ketat anti-halusinasi:
@@ -683,52 +737,80 @@ Kembalikan HANYA JSON sesuai schema.`;
       model: string;
       thinkingLevel: ThinkingLevel;
       timeoutMs: number;
+      useDualImage: boolean;
     }> = [
-      { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.MEDIUM, timeoutMs: 15000 },
-      { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.HIGH, timeoutMs: 14000 },
-      { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 12000 },
-    ];
-
-    const requestParts: Array<
-      { inlineData: { mimeType: string; data: string } } | { text: string }
-    > = [
       {
-        inlineData: {
-          mimeType: effectiveMimeType,
-          data: cleanBase64,
-        },
+        model: 'gemini-4-hydrogen',
+        thinkingLevel: ThinkingLevel.LOW,
+        timeoutMs: 26000,
+        useDualImage: Boolean(cleanPgCropBase64),
+      },
+      {
+        model: 'gemini-3.1-flash-lite',
+        thinkingLevel: ThinkingLevel.LOW,
+        timeoutMs: 22000,
+        useDualImage: Boolean(cleanPgCropBase64),
+      },
+      {
+        model: 'gemini-4-hydrogen',
+        thinkingLevel: ThinkingLevel.LOW,
+        timeoutMs: 25000,
+        useDualImage: false,
+      },
+      {
+        model: 'gemini-3.1-flash-lite',
+        thinkingLevel: ThinkingLevel.MINIMAL,
+        timeoutMs: 20000,
+        useDualImage: false,
       },
     ];
-    if (cleanPgCropBase64) {
-      requestParts.push({
-        inlineData: {
-          mimeType: 'image/jpeg',
-          data: cleanPgCropBase64,
+
+    const buildRequestParts = (useDualImage: boolean) => {
+      const parts: Array<
+        { inlineData: { mimeType: string; data: string } } | { text: string }
+      > = [
+        {
+          inlineData: {
+            mimeType: effectiveMimeType,
+            data: cleanBase64,
+          },
         },
-      });
-    }
-    requestParts.push({ text: promptText });
+      ];
+      if (useDualImage && cleanPgCropBase64) {
+        parts.push({
+          inlineData: {
+            mimeType: 'image/jpeg',
+            data: cleanPgCropBase64,
+          },
+        });
+        parts.push({ text: dualImagePrompt });
+      } else {
+        parts.push({ text: cleanPgCropBase64 ? singleImagePrompt : dualImagePrompt });
+      }
+      return parts;
+    };
 
     const availableOcrModels = modelCandidates.filter((c) => !isModelInCooldown(c.model));
     const activeOcrModels =
       availableOcrModels.length > 0
         ? availableOcrModels
-        : [modelCandidates[modelCandidates.length - 1]];
+        : [modelCandidates[2], modelCandidates[3]];
 
     let response;
     let ocrModelUsed = activeOcrModels[0]?.model || 'gemini-4-hydrogen';
     let lastGenError: unknown;
-    let sawQuotaExhausted = false;
+    let sawDailyQuotaExhausted = false;
+    let sawRateLimit = false;
     const attemptLogs: string[] = [];
-    const skippedExhaustedOcrModels = new Set<string>();
+    const unsupportedOcrModels = new Set<string>();
     const ocrLoopStart = Date.now();
 
     for (let attempt = 0; attempt < activeOcrModels.length; attempt++) {
       const candidate = activeOcrModels[attempt];
-      if (skippedExhaustedOcrModels.has(candidate.model)) {
+      if (unsupportedOcrModels.has(candidate.model)) {
         continue;
       }
-      if (attempt > 0 && Date.now() - ocrLoopStart > 42000) {
+      if (attempt > 0 && Date.now() - ocrLoopStart > 48000) {
         break;
       }
       const startedAt = Date.now();
@@ -736,7 +818,7 @@ Kembalikan HANYA JSON sesuai schema.`;
         response = await Promise.race([
           ai.models.generateContent({
             model: candidate.model,
-            contents: { parts: requestParts },
+            contents: { parts: buildRequestParts(candidate.useDualImage) },
             config: {
               thinkingConfig: { thinkingLevel: candidate.thinkingLevel },
               responseMimeType: 'application/json',
@@ -800,7 +882,7 @@ Kembalikan HANYA JSON sesuai schema.`;
         ocrModelUsed = `${candidate.model} (${candidate.thinkingLevel})`;
         lastGenError = undefined;
         console.log(
-          `[OCR] model=${candidate.model} level=${candidate.thinkingLevel} ok in ${Date.now() - startedAt}ms`,
+          `[OCR] model=${candidate.model} level=${candidate.thinkingLevel} dual=${candidate.useDualImage} ok in ${Date.now() - startedAt}ms`,
         );
         break;
       } catch (err: unknown) {
@@ -816,77 +898,81 @@ Kembalikan HANYA JSON sesuai schema.`;
         }
 
         const isQuota = isQuotaExhaustedError(rawMsg);
+        const isDailyQuota = isQuota && isDailyQuotaError(rawMsg);
         if (isQuota) {
-          sawQuotaExhausted = true;
-          skippedExhaustedOcrModels.add(candidate.model);
+          if (isDailyQuota) {
+            sawDailyQuotaExhausted = true;
+            unsupportedOcrModels.add(candidate.model);
+          } else {
+            sawRateLimit = true;
+          }
           modelCooldownUntil.set(candidate.model, Date.now() + parseQuotaRetryMs(rawMsg));
         }
 
-        const isTimeout = rawMsg.includes('OCR_TIMEOUT_');
         const isModelUnsupported =
           rawMsg.includes('404') ||
           rawMsg.includes('NOT_FOUND') ||
           rawMsg.includes('not found for API version') ||
-          rawMsg.toLowerCase().includes('thinking');
-        if (isTimeout || isModelUnsupported) {
-          skippedExhaustedOcrModels.add(candidate.model);
+          (rawMsg.toLowerCase().includes('thinking') && rawMsg.includes('400'));
+        if (isModelUnsupported) {
+          unsupportedOcrModels.add(candidate.model);
         }
 
-        const hasAnotherDifferentModel = activeOcrModels
+        const isTransient = isTransientUpstreamError(rawMsg) || (isQuota && !isDailyQuota);
+        const hasRemainingAttempt = activeOcrModels
           .slice(attempt + 1)
-          .some((next) => !skippedExhaustedOcrModels.has(next.model));
+          .some((n) => !unsupportedOcrModels.has(n.model));
 
-        if ((isQuota || isModelUnsupported) && hasAnotherDifferentModel) {
-          console.log(`[OCR] ${candidate.model} unavailable/quota (${elapsed}ms); falling back to next model`);
+        if ((isQuota || isModelUnsupported || isTransient) && hasRemainingAttempt) {
+          const backoffMs = isQuota ? 1100 : 750 * (attempt + 1);
+          console.log(
+            `[OCR] ${candidate.model} retryable/fallback (${elapsed}ms); waiting ${backoffMs}ms`,
+          );
+          await sleepWithJitter(backoffMs);
           continue;
         }
 
-        const isTransient =
-          rawMsg.includes('503') ||
-          rawMsg.includes('UNAVAILABLE') ||
-          rawMsg.includes('overloaded') ||
-          isTimeout;
-
-        const hasRemainingAttempt =
-          attempt < activeOcrModels.length - 1 &&
-          activeOcrModels.slice(attempt + 1).some((n) => !skippedExhaustedOcrModels.has(n.model));
-
-        if ((!isTransient && !isQuota) || !hasRemainingAttempt) {
-          if (isQuota || sawQuotaExhausted) {
-            return {
-              status: 429,
-              body: {
-                error:
-                  'Kuota gratis harian Gemini AI untuk API key ini sudah habis sementara (batas Free Tier tercapai). Gunakan API key Google AI Studio lain atau aktifkan billing, lalu coba pindai lagi.',
-                details: attemptLogs,
-              },
-            };
-          }
-          if (isTransient) {
-            return {
-              status: 503,
-              body: {
-                error:
-                  'Layanan AI OCR sedang padat sementara. Silakan klik "Scan & Koreksi OCR" sekali lagi dalam beberapa detik.',
-                details: attemptLogs,
-              },
-            };
-          }
-          throw err;
+        if (isDailyQuota || sawDailyQuotaExhausted) {
+          return {
+            status: 429,
+            body: {
+              error:
+                'Kuota gratis harian Gemini AI untuk API key ini sudah habis sementara (batas Free Tier tercapai). Gunakan API key Google AI Studio lain atau aktifkan billing, lalu coba pindai lagi.',
+              details: attemptLogs,
+            },
+          };
         }
-
-        console.log(`[OCR] retrying fallback after ${candidate.model} (${elapsed}ms)`);
-        await new Promise((r) => setTimeout(r, 300));
+        if (isTransient || sawRateLimit) {
+          return {
+            status: 503,
+            body: {
+              error:
+                'Layanan AI OCR sedang padat sementara. Silakan klik "Scan & Koreksi OCR" sekali lagi dalam beberapa detik.',
+              details: attemptLogs,
+            },
+          };
+        }
+        throw err;
       }
     }
 
     if (lastGenError || !response) {
-      if (sawQuotaExhausted) {
+      if (sawDailyQuotaExhausted) {
         return {
           status: 429,
           body: {
             error:
               'Kuota gratis harian Gemini AI untuk API key ini sudah habis sementara (batas Free Tier tercapai). Pilih API key berbayar di panel Settings > Secrets untuk kuota lebih besar, atau coba pindai lagi nanti setelah kuota direset.',
+            details: attemptLogs,
+          },
+        };
+      }
+      if (sawRateLimit || isTransientUpstreamError(lastGenError instanceof Error ? lastGenError.message : String(lastGenError ?? ''))) {
+        return {
+          status: 503,
+          body: {
+            error:
+              'Layanan AI OCR sedang padat sementara. Silakan klik "Scan & Koreksi OCR" sekali lagi dalam beberapa detik.',
             details: attemptLogs,
           },
         };

@@ -438,5 +438,39 @@ test('resolveServerGeminiApiKey supports fallback env var names, strips quotes, 
   }
 });
 
+test('postApiJsonWithRecovery automatically retries once on transient 503 JSON response with compact fallback', async () => {
+  let attempt = 0;
+  let retryNotified = false;
+  let secondPayload: unknown = null;
 
+  const busyThenOkFetch: typeof fetch = async (_input, init) => {
+    attempt++;
+    if (attempt === 1) {
+      return new Response(
+        JSON.stringify({ error: 'Layanan AI OCR sedang padat sementara.' }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    secondPayload = init?.body ? JSON.parse(String(init.body)) : null;
+    return new Response(JSON.stringify({ ok: true, pgScore: 80 }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
 
+  const res = await postApiJsonWithRecovery<{ ok: boolean; pgScore: number }>(
+    '/api/ocr/grade',
+    { mode: 'full' },
+    async () => ({ mode: 'compact' }),
+    busyThenOkFetch,
+    () => {
+      retryNotified = true;
+    },
+  );
+
+  assert.equal(attempt, 2);
+  assert.equal(retryNotified, true);
+  assert.deepEqual(secondPayload, { mode: 'compact' });
+  assert.equal(res.response.status, 200);
+  assert.equal(res.payload.pgScore, 80);
+});

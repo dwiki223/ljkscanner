@@ -138,45 +138,45 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* Exam Info & Score Summary */}
-      <section className="rounded-xl border border-slate-200 bg-white p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-5">
+      <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
+        <div className="flex flex-col gap-4 border-b border-slate-200 pb-4 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between sm:pb-5">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
               Identitas Ujian &amp; Distribusi Bobot Nilai
             </h2>
-            <p className="mt-1 text-sm text-slate-600">
+            <p className="mt-1 text-xs sm:text-sm text-slate-600">
               Atur kunci jawaban PG, rubrik Essay, serta bobot masing-masing pertanyaan agar skor terhitung otomatis saat OCR.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-6 text-right">
+          <div className="grid w-full grid-cols-3 gap-2 text-left sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-6 sm:text-right">
             <div>
-              <p className="text-xs text-slate-500">Bobot PG ({config.pgQuestions.length} soal)</p>
-              <p className="font-mono text-lg font-semibold text-slate-900 tabular-nums">
+              <p className="text-[11px] sm:text-xs text-slate-500">Bobot PG ({config.pgQuestions.length})</p>
+              <p className="font-mono text-base sm:text-lg font-semibold text-slate-900 tabular-nums">
                 {totals.pgMax}
               </p>
             </div>
-            <div className="h-8 w-px bg-slate-200" aria-hidden="true" />
+            <div className="hidden h-8 w-px bg-slate-200 sm:block" aria-hidden="true" />
             <div>
-              <p className="text-xs text-slate-500">
-                Bobot Essay ({config.essayQuestions.length} soal)
+              <p className="text-[11px] sm:text-xs text-slate-500">
+                Essay ({config.essayQuestions.length})
               </p>
-              <p className="font-mono text-lg font-semibold text-slate-900 tabular-nums">
+              <p className="font-mono text-base sm:text-lg font-semibold text-slate-900 tabular-nums">
                 {totals.essayMax}
               </p>
             </div>
-            <div className="h-8 w-px bg-slate-200" aria-hidden="true" />
+            <div className="hidden h-8 w-px bg-slate-200 sm:block" aria-hidden="true" />
             <div>
-              <p className="text-xs text-slate-500">Total Skor Maksimal</p>
-              <p className="font-mono text-lg font-bold text-teal-700 tabular-nums">
+              <p className="text-[11px] sm:text-xs text-slate-500">Skor Maks</p>
+              <p className="font-mono text-base sm:text-lg font-bold text-teal-700 tabular-nums">
                 {totals.totalMax}
               </p>
             </div>
           </div>
         </div>
 
-        <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mt-4 grid gap-3.5 sm:mt-5 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
           <div>
             <label htmlFor="exam-title" className="block text-xs font-medium text-slate-700">
               Nama Ujian
@@ -186,7 +186,7 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
               type="text"
               value={config.title}
               onChange={(e) => onUpdateConfig({ ...config, title: e.target.value })}
-              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
             />
           </div>
 
@@ -199,7 +199,7 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
               type="text"
               value={config.subject}
               onChange={(e) => onUpdateConfig({ ...config, subject: e.target.value })}
-              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-base sm:text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
             />
           </div>
 
@@ -219,7 +219,7 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
                   passingGrade: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
                 })
               }
-              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-teal-600 focus:outline-none"
+              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-base sm:text-sm text-slate-900 tabular-nums focus:border-teal-600 focus:outline-none"
             />
           </div>
 
@@ -229,7 +229,7 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
               <button
                 type="button"
                 onClick={() => onUpdateConfig({ ...config, pgOptionsCount: 4 })}
-                className={`rounded-md py-1.5 text-xs font-medium transition-colors ${
+                className={`rounded-md py-2 sm:py-1.5 text-xs font-medium transition-colors ${
                   config.pgOptionsCount === 4
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -240,7 +240,7 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
               <button
                 type="button"
                 onClick={() => onUpdateConfig({ ...config, pgOptionsCount: 5 })}
-                className={`rounded-md py-1.5 text-xs font-medium transition-colors ${
+                className={`rounded-md py-2 sm:py-1.5 text-xs font-medium transition-colors ${
                   config.pgOptionsCount === 5
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -253,9 +253,9 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
         </div>
       </section>
 
-      <div className="grid gap-6 lg:grid-cols-12">
+      <div className="grid gap-4 sm:gap-6 lg:grid-cols-12">
         {/* PG Keys Section */}
-        <section className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-6">
+        <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 lg:col-span-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-semibold text-slate-900">
@@ -296,7 +296,7 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
                 value={bulkKeysInput}
                 onChange={(e) => setBulkKeysInput(e.target.value)}
                 placeholder="A,C,B,D,E,B,A,D,C,E"
-                className="min-w-[180px] flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs uppercase text-slate-900 focus:border-teal-600 focus:outline-none"
+                className="min-w-[160px] flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-base sm:text-xs uppercase text-slate-900 focus:border-teal-600 focus:outline-none"
               />
               <div className="flex items-center gap-1.5">
                 <label htmlFor="bulk-pg-weight" className="text-xs text-slate-600 whitespace-nowrap">
@@ -309,7 +309,7 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
                   step="0.5"
                   value={bulkWeight}
                   onChange={(e) => setBulkWeight(Number(e.target.value) || 0)}
-                  className="w-16 rounded-lg border border-slate-200 bg-white px-2 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-teal-600 focus:outline-none"
+                  className="w-16 rounded-lg border border-slate-200 bg-white px-2 py-1.5 font-mono text-base sm:text-xs text-slate-900 tabular-nums focus:border-teal-600 focus:outline-none"
                 />
               </div>
               <button
@@ -353,7 +353,7 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
                           onClick={() => handleUpdatePG(q.number, { answer: opt })}
                           aria-label={`Soal ${q.number} kunci ${opt}`}
                           aria-pressed={q.answer === opt}
-                          className={`h-7 w-7 rounded-md font-mono text-xs font-semibold transition-colors ${
+                          className={`h-8 w-8 sm:h-7 sm:w-7 rounded-md font-mono text-xs font-semibold transition-colors ${
                             q.answer === opt
                               ? 'bg-teal-700 text-white'
                               : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -383,7 +383,7 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
                           weight: Math.max(0, Number(e.target.value) || 0),
                         })
                       }
-                      className="w-16 rounded-md border border-slate-200 px-2 py-1 text-right font-mono text-xs text-slate-900 tabular-nums focus:border-teal-600 focus:outline-none"
+                      className="w-16 rounded-md border border-slate-200 px-2 py-1 text-right font-mono text-base sm:text-xs text-slate-900 tabular-nums focus:border-teal-600 focus:outline-none"
                     />
                     <button
                       type="button"
@@ -401,7 +401,7 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
         </section>
 
         {/* Essay Keys & Rubrics Section */}
-        <section className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-6">
+        <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 lg:col-span-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-semibold text-slate-900">
@@ -459,7 +459,7 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
                               weight: Math.max(0, Number(e.target.value) || 0),
                             })
                           }
-                          className="w-20 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums focus:border-teal-600 focus:outline-none"
+                          className="w-20 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-right font-mono text-base sm:text-xs font-semibold text-slate-900 tabular-nums focus:border-teal-600 focus:outline-none"
                         />
                         <button
                           type="button"
@@ -524,12 +524,12 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
                             handleUpdateEssay(eq.number, { prompt: e.target.value })
                           }
                           placeholder="Tuliskan pertanyaan atau topik soal essay..."
-                          className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                          className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 sm:py-1.5 text-base sm:text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
                         />
                       </div>
 
                       <div>
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <label
                             htmlFor={`essay-keywords-${eq.number}`}
                             className="block text-xs font-medium text-slate-700"
@@ -552,7 +552,7 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
                             })
                           }
                           placeholder="Contoh: klorofil, cahaya matahari, CO2, H2O, glukosa, oksigen"
-                          className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                          className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 sm:py-1.5 font-mono text-base sm:text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
                         />
                       </div>
 
@@ -571,7 +571,7 @@ export function AnswerKeyEditorView({ config, onUpdateConfig }: AnswerKeyEditorV
                             handleUpdateEssay(eq.number, { rubric: e.target.value })
                           }
                           placeholder="Jelaskan konsep inti yang dinilai benar beserta pembagian skornya..."
-                          className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                          className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 sm:py-1.5 text-base sm:text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
                         />
                       </div>
                     </div>
