@@ -113,6 +113,73 @@ export function computeVisibleCoverCropRect(
   };
 }
 
+/**
+ * Fits a target aspect-ratio rectangle (default 1800:1260 = 10:7 LJK Sumatif)
+ * cleanly inside a viewfinder container with padding.
+ */
+export function fitAspectBoxInsideBounds(
+  containerWidth: number,
+  containerHeight: number,
+  targetAspect = 1800 / 1260,
+  maxWidthRatio = 0.94,
+  maxHeightRatio = 0.9,
+): { width: number; height: number } {
+  const cw = Math.max(1, containerWidth);
+  const ch = Math.max(1, containerHeight);
+  const maxW = cw * maxWidthRatio;
+  const maxH = ch * maxHeightRatio;
+
+  let width = maxW;
+  let height = width / targetAspect;
+  if (height > maxH) {
+    height = maxH;
+    width = height * targetAspect;
+  }
+
+  return {
+    width: Math.max(1, Math.round(width)),
+    height: Math.max(1, Math.round(height)),
+  };
+}
+
+/**
+ * Maps an exact DOM box (offset & size relative to `<video>`) onto native video
+ * source coordinates when `<video>` uses CSS `object-cover`.
+ */
+export function computeElementBoxCoverCropRect(
+  sourceWidth: number,
+  sourceHeight: number,
+  videoViewWidth: number,
+  videoViewHeight: number,
+  boxOffsetX: number,
+  boxOffsetY: number,
+  boxWidth: number,
+  boxHeight: number,
+): CropRect {
+  const swSrc = Math.max(1, Math.round(sourceWidth));
+  const shSrc = Math.max(1, Math.round(sourceHeight));
+  const vw = Math.max(1, videoViewWidth);
+  const vh = Math.max(1, videoViewHeight);
+
+  const coverScale = Math.max(vw / swSrc, vh / shSrc);
+  const renderedW = swSrc * coverScale;
+  const renderedH = shSrc * coverScale;
+  const clipOffsetX = (renderedW - vw) / 2;
+  const clipOffsetY = (renderedH - vh) / 2;
+
+  const rawSx = Math.round((boxOffsetX + clipOffsetX) / coverScale);
+  const rawSy = Math.round((boxOffsetY + clipOffsetY) / coverScale);
+  const rawSw = Math.round(boxWidth / coverScale);
+  const rawSh = Math.round(boxHeight / coverScale);
+
+  const sx = Math.max(0, Math.min(swSrc - 1, rawSx));
+  const sy = Math.max(0, Math.min(shSrc - 1, rawSy));
+  const sw = Math.max(1, Math.min(swSrc - sx, rawSw));
+  const sh = Math.max(1, Math.min(shSrc - sy, rawSh));
+
+  return { sx, sy, sw, sh };
+}
+
 function clampByte(n: number): number {
   return n < 0 ? 0 : n > 255 ? 255 : Math.round(n);
 }

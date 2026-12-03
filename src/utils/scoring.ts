@@ -220,6 +220,7 @@ export function recalculateStudentResult(
   meta?: {
     modelUsed?: string;
     imagePreviewDataUrl?: string;
+    backImagePreviewDataUrl?: string;
     detectedSheetName?: string;
     detectedSheetNis?: string;
   },
@@ -233,6 +234,7 @@ export function recalculateStudentResult(
     scannedAt,
     modelUsed: meta?.modelUsed,
     imagePreviewDataUrl: meta?.imagePreviewDataUrl,
+    backImagePreviewDataUrl: meta?.backImagePreviewDataUrl,
     detectedSheetName: meta?.detectedSheetName,
     detectedSheetNis: meta?.detectedSheetNis,
     pgResults,

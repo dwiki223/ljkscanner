@@ -15,8 +15,10 @@ import {
 import { computeLjkPGColumns, matchSubjectBubble } from './ljkTemplateConfig';
 import {
   applyLjkPixelFilter,
+  computeElementBoxCoverCropRect,
   computeLjkCropRect,
   computeVisibleCoverCropRect,
+  fitAspectBoxInsideBounds,
 } from './ljkImageFilter';
 import {
   estimateJsonPayloadBytes,
@@ -520,4 +522,19 @@ test('cameraHelper detects Safari/iOS browsers, builds Safari-safe constraints, 
   }
   assert.equal(isCanvasFrameBlack(brightPx), false);
 });
+
+test('fitAspectBoxInsideBounds and computeElementBoxCoverCropRect preserve LJK 10:7 proportions across portrait and landscape viewports', () => {
+  const portraitBox = fitAspectBoxInsideBounds(360, 520, 1800 / 1260, 0.94, 0.9);
+  assert.equal(portraitBox.width, 338);
+  assert.ok(Math.abs(portraitBox.width / portraitBox.height - 1800 / 1260) < 0.02);
+
+  const landscapeBox = fitAspectBoxInsideBounds(1000, 440, 1800 / 1260, 0.94, 0.9);
+  assert.equal(landscapeBox.height, 396);
+  assert.ok(Math.abs(landscapeBox.width / landscapeBox.height - 1800 / 1260) < 0.02);
+
+  const crop = computeElementBoxCoverCropRect(1920, 1080, 1280, 720, 190, 45, 900, 630);
+  assert.deepEqual(crop, { sx: 285, sy: 68, sw: 1350, sh: 945 });
+  assert.ok(Math.abs(crop.sw / crop.sh - 1800 / 1260) < 0.005);
+});
+
 

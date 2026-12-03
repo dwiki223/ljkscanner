@@ -55,6 +55,7 @@ export interface StudentScanResult {
   detectedSheetName?: string;
   detectedSheetNis?: string;
   imagePreviewDataUrl?: string;
+  backImagePreviewDataUrl?: string;
   pgResults: PGResultItem[];
   essayResults: EssayResultItem[];
   pgScore: number;

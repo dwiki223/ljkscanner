@@ -30,6 +30,8 @@ export interface GradeRequestBody {
   imageBase64: string;
   pgCropBase64?: string;
   mimeType: string;
+  backImageBase64?: string;
+  backMimeType?: string;
   pgOptionsCount?: number;
   studentName?: string;
   studentNis?: string;
@@ -624,7 +626,16 @@ export async function processOcrGradeRequest(rawBody: unknown): Promise<HandlerR
       return { status: 400, body: { error: 'Payload permintaan tidak valid.' } };
     }
 
-    const { imageBase64, pgCropBase64, mimeType, studentName, studentNis, deferEssayAI } = body;
+    const {
+      imageBase64,
+      pgCropBase64,
+      mimeType,
+      backImageBase64,
+      backMimeType,
+      studentName,
+      studentNis,
+      deferEssayAI,
+    } = body;
     if (typeof imageBase64 !== 'string' || imageBase64.length < 32) {
       return { status: 400, body: { error: 'Gambar LJK tidak ditemukan atau tidak valid.' } };
     }
@@ -637,6 +648,35 @@ export async function processOcrGradeRequest(rawBody: unknown): Promise<HandlerR
 
     if (typeof effectiveMimeType !== 'string' || !ALLOWED_MIME_TYPES.has(effectiveMimeType)) {
       return { status: 400, body: { error: 'Format berkas harus JPG, PNG, WebP, atau PDF.' } };
+    }
+
+    let cleanBackBase64: string | null = null;
+    let effectiveBackMimeType = 'image/jpeg';
+    if (typeof backImageBase64 === 'string' && backImageBase64.trim().length > 0) {
+      if (backImageBase64.length < 32) {
+        return {
+          status: 400,
+          body: { error: 'Foto halaman belakang LJK tidak valid atau rusak.' },
+        };
+      }
+      const backPrefixMatch = backImageBase64.match(/^data:([^;]+);base64,/i);
+      const candidateBackMime =
+        backPrefixMatch && ALLOWED_MIME_TYPES.has(backPrefixMatch[1].toLowerCase())
+          ? backPrefixMatch[1].toLowerCase()
+          : typeof backMimeType === 'string' && backMimeType.trim()
+            ? backMimeType.trim().toLowerCase()
+            : 'image/jpeg';
+
+      if (!ALLOWED_MIME_TYPES.has(candidateBackMime)) {
+        return {
+          status: 400,
+          body: { error: 'Format berkas halaman belakang LJK harus JPG, PNG, WebP, atau PDF.' },
+        };
+      }
+      effectiveBackMimeType = candidateBackMime;
+      cleanBackBase64 = backImageBase64.includes(',')
+        ? backImageBase64.split(',')[1]
+        : backImageBase64;
     }
 
     const pgOptionsCount = body.pgOptionsCount === 4 ? 4 : 5;
@@ -694,31 +734,32 @@ Aturan pembacaan bulatan PG yang SANGAT PENTING:
     const essayOcrInstructions = essayQuestions.length
       ? `Soal Essay sebanyak ${essayQuestions.length} nomor (nomor ${essayQuestions
           .map((e) => e.number)
-          .join(', ')}), tertulis pada bagian "B. JAWABAN SOAL ESSAY" (sisi kiri bawah dan area bergaris sisi kanan lembar LJK). Transkripsikan seluruh teks tulisan tangan/jawaban siswa per nomor sepersis mungkin dalam Bahasa Indonesia tanpa mengarang.`
+          .join(', ')}), tertulis pada bagian "B. JAWABAN SOAL ESSAY" (sisi kiri bawah dan area bergaris sisi kanan lembar LJK)${
+            cleanBackBase64
+              ? ' DAN dapat berlanjut ke GAMBAR HALAMAN BELAKANG KERTAS LJK (jika siswa menulis lanjutan/jawaban essay di balik kertas)'
+              : ''
+          }. Transkripsikan seluruh teks tulisan tangan/jawaban siswa per nomor sepersis mungkin dalam Bahasa Indonesia tanpa mengarang.${
+            cleanBackBase64
+              ? ' Jika suatu nomor soal dimulai di halaman depan dan dilanjutkan di halaman belakang, GABUNGKAN keduanya secara berurutan menjadi satu teks utuh untuk nomor soal tersebut!'
+              : ''
+          }`
       : 'Tidak ada soal Essay.';
 
-    const dualImageNote = cleanPgCropBase64
-      ? 'Anda diberikan 2 gambar: Gambar 1 adalah lembar LJK utuh; Gambar 2 adalah PERBESARAN detail bagian Pilihan Ganda (A. JAWABAN SOAL PILIHAN GANDA). Gunakan Gambar 2 yang beresolusi lebih besar untuk memverifikasi setiap bulatan PG dengan akurasi maksimal, dan Gambar 1 untuk Nama, NIS, serta jawaban Essay.'
-      : 'Anda diberikan 1 gambar/PDF lembar LJK utuh.';
+    const buildImageInventoryNote = (hasPgCrop: boolean) => {
+      if (hasPgCrop && cleanBackBase64) {
+        return 'Anda diberikan 3 gambar secara berurutan: Gambar 1 = Halaman DEPAN LJK utuh (Identitas, PG, Essay Depan); Gambar 2 = PERBESARAN detail bagian Pilihan Ganda (gunakan khusus untuk memverifikasi setiap bulatan PG dengan akurasi maksimal); Gambar 3 = HALAMAN BELAKANG KERTAS LJK berisi lanjutan atau tambahan jawaban Essay siswa (jangan cari bulatan PG di Gambar 3, fokus baca seluruh jawaban essay di Gambar 1 dan Gambar 3 lalu gabungkan per nomor soal).';
+      }
+      if (hasPgCrop) {
+        return 'Anda diberikan 2 gambar: Gambar 1 adalah lembar LJK utuh; Gambar 2 adalah PERBESARAN detail bagian Pilihan Ganda (A. JAWABAN SOAL PILIHAN GANDA). Gunakan Gambar 2 yang beresolusi lebih besar untuk memverifikasi setiap bulatan PG dengan akurasi maksimal, dan Gambar 1 untuk Nama, NIS, serta jawaban Essay.';
+      }
+      if (cleanBackBase64) {
+        return 'Anda diberikan 2 gambar secara berurutan: Gambar 1 = Halaman DEPAN LJK utuh (Identitas, Pilihan Ganda, dan Essay Depan); Gambar 2 = HALAMAN BELAKANG KERTAS LJK berisi lanjutan atau tambahan jawaban Essay siswa. Gunakan Gambar 1 untuk Nama, NIS, dan seluruh bulatan PG, serta gabungkan jawaban Essay dari Gambar 1 dan Gambar 2 per nomor soal.';
+      }
+      return 'Anda diberikan 1 gambar/PDF lembar LJK utuh.';
+    };
 
-    const dualImagePrompt = `Anda adalah mesin OMR (Optical Mark Recognition) & OCR presisi tinggi untuk Lembar Jawaban Komputer (LJK).
-${dualImageNote}
-Referensi siswa terpilih: ${studentName || '-'} (NIS: ${studentNis || '-'}).
-
-Aturan ketat anti-halusinasi:
-- HANYA laporkan bulatan PG yang benar-benar terisi/dihitamkan dan teks essay yang benar-benar tertulis pada lembar jawaban.
-- JANGAN menukar huruf A/B/C/D${pgOptionsCount === 5 ? '/E' : ''} — selalu pastikan lewat posisi ke-1..ke-${pgOptionsCount} dari kiri tepat di sebelah nomor soal.
-- Jika kosong pada nomor tertentu, isi filledBubbleIndex=0, answer="", confidence="low".
-
-Tugas Anda:
-1. Baca nama siswa (NAMA) dan Nomor Peserta / NIS jika tertera (kosongkan "" jika tidak tertulis).
-2. ${pgInstructions}
-3. ${essayOcrInstructions}
-
-Kembalikan HANYA JSON sesuai schema.`;
-
-    const singleImagePrompt = `Anda adalah mesin OMR (Optical Mark Recognition) & OCR presisi tinggi untuk Lembar Jawaban Komputer (LJK).
-Anda diberikan 1 gambar/PDF lembar LJK utuh.
+    const buildOcrPromptText = (hasPgCrop: boolean) => `Anda adalah mesin OMR (Optical Mark Recognition) & OCR presisi tinggi untuk Lembar Jawaban Komputer (LJK).
+${buildImageInventoryNote(hasPgCrop)}
 Referensi siswa terpilih: ${studentName || '-'} (NIS: ${studentNis || '-'}).
 
 Aturan ketat anti-halusinasi:
@@ -742,25 +783,25 @@ Kembalikan HANYA JSON sesuai schema.`;
       {
         model: 'gemini-4-hydrogen',
         thinkingLevel: ThinkingLevel.LOW,
-        timeoutMs: 26000,
+        timeoutMs: cleanBackBase64 ? 30000 : 26000,
         useDualImage: Boolean(cleanPgCropBase64),
       },
       {
         model: 'gemini-3.1-flash-lite',
         thinkingLevel: ThinkingLevel.LOW,
-        timeoutMs: 22000,
+        timeoutMs: cleanBackBase64 ? 25000 : 22000,
         useDualImage: Boolean(cleanPgCropBase64),
       },
       {
         model: 'gemini-4-hydrogen',
         thinkingLevel: ThinkingLevel.LOW,
-        timeoutMs: 25000,
+        timeoutMs: cleanBackBase64 ? 28000 : 25000,
         useDualImage: false,
       },
       {
         model: 'gemini-3.1-flash-lite',
         thinkingLevel: ThinkingLevel.MINIMAL,
-        timeoutMs: 20000,
+        timeoutMs: 22000,
         useDualImage: false,
       },
     ];
@@ -776,17 +817,24 @@ Kembalikan HANYA JSON sesuai schema.`;
           },
         },
       ];
-      if (useDualImage && cleanPgCropBase64) {
+      const hasPgCrop = Boolean(useDualImage && cleanPgCropBase64);
+      if (hasPgCrop && cleanPgCropBase64) {
         parts.push({
           inlineData: {
             mimeType: 'image/jpeg',
             data: cleanPgCropBase64,
           },
         });
-        parts.push({ text: dualImagePrompt });
-      } else {
-        parts.push({ text: cleanPgCropBase64 ? singleImagePrompt : dualImagePrompt });
       }
+      if (cleanBackBase64) {
+        parts.push({
+          inlineData: {
+            mimeType: effectiveBackMimeType,
+            data: cleanBackBase64,
+          },
+        });
+      }
+      parts.push({ text: buildOcrPromptText(hasPgCrop) });
       return parts;
     };
 

@@ -38,8 +38,10 @@ import {
 import { generateLjkSheetImage } from '../utils/ljkSampleGenerator';
 import type { LjkTemplateSettings } from '../utils/ljkTemplateConfig';
 import {
+  computeElementBoxCoverCropRect,
   computeVisibleCoverCropRect,
   extractLjkPgCropDataUrl,
+  fitAspectBoxInsideBounds,
   LJK_FILTER_PRESETS,
   processLjkImageDataUrl,
   type LjkImageFilterId,
@@ -95,6 +97,8 @@ export function ScannerWorkspace({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const viewfinderRef = useRef<HTMLDivElement | null>(null);
+  const guideBoxRef = useRef<HTMLDivElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
   const isIosDevice = detectIosDevice();
@@ -114,6 +118,8 @@ export function ScannerWorkspace({
   const [cameraNeedsPlayTap, setCameraNeedsPlayTap] = useState(false);
   const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
   const [activeDeviceId, setActiveDeviceId] = useState<string>('');
+  const [guideOrientation, setGuideOrientation] = useState<'landscape' | 'portrait'>('landscape');
+  const [guideBoxSize, setGuideBoxSize] = useState<{ width: number; height: number } | null>(null);
   const [safariStorageAllowed, setSafariStorageAllowed] = useState<boolean | null>(null);
   const [safariCookieNotice, setSafariCookieNotice] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<LjkImageFilterId>('ljk_scan');
@@ -262,6 +268,29 @@ export function ScannerWorkspace({
     const timer = window.setInterval(checkVideoHealth, 800);
     return () => window.clearInterval(timer);
   }, [cameraActive, cameraStarting, cameraStreamVersion]);
+
+  // Keep LJK framing guide box locked to exact 10:7 (or 7:10) LJK sheet proportions
+  useEffect(() => {
+    if (!cameraActive || !viewfinderRef.current) return;
+    const container = viewfinderRef.current;
+    const targetAspect = guideOrientation === 'landscape' ? 1800 / 1260 : 1260 / 1800;
+
+    const updateBoxSize = () => {
+      const rect = container.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setGuideBoxSize(fitAspectBoxInsideBounds(rect.width, rect.height, targetAspect, 0.94, 0.9));
+      }
+    };
+
+    updateBoxSize();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(updateBoxSize);
+      observer.observe(container);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', updateBoxSize);
+    return () => window.removeEventListener('resize', updateBoxSize);
+  }, [cameraActive, cameraFullscreen, guideOrientation]);
 
   // Stop camera stream on unmount
   useEffect(() => {
@@ -571,16 +600,32 @@ export function ScannerWorkspace({
         const drawnPixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
         if (!isCanvasFrameBlack(drawnPixels)) {
           const rawCapture = canvas.toDataURL('image/jpeg', 0.92);
-          const customCrop = cropCameraToFrame
-            ? computeVisibleCoverCropRect(
+          let customCrop: ReturnType<typeof computeVisibleCoverCropRect> | undefined;
+          if (cropCameraToFrame) {
+            const vRect = video.getBoundingClientRect();
+            const gRect = guideBoxRef.current?.getBoundingClientRect();
+            if (gRect && vRect.width > 0 && vRect.height > 0 && gRect.width > 0 && gRect.height > 0) {
+              customCrop = computeElementBoxCoverCropRect(
+                canvas.width,
+                canvas.height,
+                vRect.width,
+                vRect.height,
+                gRect.left - vRect.left,
+                gRect.top - vRect.top,
+                gRect.width,
+                gRect.height,
+              );
+            } else {
+              customCrop = computeVisibleCoverCropRect(
                 canvas.width,
                 canvas.height,
                 video.clientWidth || canvas.width,
                 video.clientHeight || canvas.height,
-                0.96,
-                0.95,
-              )
-            : undefined;
+                0.94,
+                0.9,
+              );
+            }
+          }
           await finalizeCapturedDataUrl(rawCapture, customCrop);
           return;
         }
@@ -1348,6 +1393,7 @@ export function ScannerWorkspace({
             }
           >
             <div
+              ref={viewfinderRef}
               className={`relative w-full overflow-hidden bg-black ${
                 cameraFullscreen
                   ? 'flex-1 min-h-0'
@@ -1366,33 +1412,148 @@ export function ScannerWorkspace({
                 }`}
               />
 
-              {/* Full-Camera LJK Sumatif 2-Half Landscape Framing Guide */}
+              {/* LJK-Shaped Alignment Blueprint Overlay (10:7 Landscape or 7:10 Portrait) */}
               <div
                 aria-label="Bingkai Panduan Bentuk LJK"
-                className="pointer-events-none absolute inset-0 flex items-center justify-center p-1.5 sm:p-2"
+                className="pointer-events-none absolute inset-0 flex items-center justify-center p-2"
               >
-                <div className="relative h-[95%] w-[96%] rounded-sm border-2 border-emerald-400/85">
-                  {/* 4 Prominent Registration Corner Brackets */}
-                  <span className="absolute -left-0.5 -top-0.5 h-6 w-6 border-l-4 border-t-4 border-emerald-400 sm:h-8 sm:w-8" />
-                  <span className="absolute -right-0.5 -top-0.5 h-6 w-6 border-r-4 border-t-4 border-emerald-400 sm:h-8 sm:w-8" />
-                  <span className="absolute -bottom-0.5 -left-0.5 h-6 w-6 border-b-4 border-l-4 border-emerald-400 sm:h-8 sm:w-8" />
-                  <span className="absolute -bottom-0.5 -right-0.5 h-6 w-6 border-b-4 border-r-4 border-emerald-400 sm:h-8 sm:w-8" />
+                <div
+                  ref={guideBoxRef}
+                  style={
+                    guideBoxSize
+                      ? { width: `${guideBoxSize.width}px`, height: `${guideBoxSize.height}px` }
+                      : {
+                          aspectRatio: guideOrientation === 'landscape' ? '10 / 7' : '7 / 10',
+                          maxWidth: '94%',
+                          maxHeight: '90%',
+                        }
+                  }
+                  className="relative rounded-sm border-2 border-emerald-400/90"
+                >
+                  {/* 4 Fiducial Corner Square Markers matching printed LJK Sumatif corners */}
+                  <span className="absolute left-1 top-1 h-2.5 w-2.5 bg-emerald-400/90 sm:h-3 sm:w-3" />
+                  <span className="absolute right-1 top-1 h-2.5 w-2.5 bg-emerald-400/90 sm:h-3 sm:w-3" />
+                  <span className="absolute bottom-1 left-1 h-2.5 w-2.5 bg-emerald-400/90 sm:h-3 sm:w-3" />
+                  <span className="absolute bottom-1 right-1 h-2.5 w-2.5 bg-emerald-400/90 sm:h-3 sm:w-3" />
 
-                  {/* Center Fold Divider matching LJK Sumatif 2-half sheet */}
-                  <div className="absolute inset-y-2 left-1/2 w-px -translate-x-1/2 border-l-2 border-dashed border-emerald-300/75" />
+                  {/* 4 Outer Registration Corner L-Brackets */}
+                  <span className="absolute -left-0.5 -top-0.5 h-5 w-5 border-l-4 border-t-4 border-emerald-400 sm:h-7 sm:w-7" />
+                  <span className="absolute -right-0.5 -top-0.5 h-5 w-5 border-r-4 border-t-4 border-emerald-400 sm:h-7 sm:w-7" />
+                  <span className="absolute -bottom-0.5 -left-0.5 h-5 w-5 border-b-4 border-l-4 border-emerald-400 sm:h-7 sm:w-7" />
+                  <span className="absolute -bottom-0.5 -right-0.5 h-5 w-5 border-b-4 border-r-4 border-emerald-400 sm:h-7 sm:w-7" />
 
-                  <div className="flex h-full w-full justify-between gap-2 p-1.5 text-[10px] font-semibold tracking-wide text-emerald-100 sm:p-2.5 sm:text-[11px]">
-                    <span className="h-fit rounded bg-slate-950/75 px-2 py-0.5 sm:px-2.5 sm:py-1">
-                      KIRI: Identitas &amp; PG
-                    </span>
-                    <span className="h-fit rounded bg-slate-950/75 px-2 py-0.5 text-right sm:px-2.5 sm:py-1">
-                      KANAN: Essay
-                    </span>
-                  </div>
+                  {guideOrientation === 'landscape' ? (
+                    <div className="grid h-full w-full grid-cols-2 gap-1.5 p-2.5 sm:gap-2.5 sm:p-3.5">
+                      {/* Left Half Blueprint: Kop + Petunjuk + No. Peserta/Mapel/Nama + 4-Col PG + B. Essay */}
+                      <div className="flex h-full flex-col gap-1 border-r border-dashed border-emerald-300/65 pr-1.5 sm:gap-1.5 sm:pr-2.5">
+                        {/* Kop Sekolah & Petunjuk Umum */}
+                        <div className="grid h-[21%] grid-cols-2 gap-1 sm:gap-1.5">
+                          <div className="flex flex-col items-center justify-center rounded-[2px] border border-emerald-300/65 bg-emerald-500/10 px-1 text-center">
+                            <span className="text-[7px] font-bold tracking-wider text-emerald-100 sm:text-[9px]">
+                              KOP LJK
+                            </span>
+                          </div>
+                          <div className="flex items-start rounded-[2px] border border-emerald-300/50 p-1">
+                            <span className="text-[6px] font-semibold text-emerald-200/90 sm:text-[8px]">
+                              PETUNJUK
+                            </span>
+                          </div>
+                        </div>
 
-                  <p className="absolute bottom-2 left-2 right-2 mx-auto w-fit max-w-full rounded bg-slate-950/80 px-2.5 py-1 text-center text-[11px] font-medium text-emerald-200 sm:bottom-2.5 sm:px-3 sm:text-xs">
-                    Paskan kertas LJK memenuhi kotak hijau
-                  </p>
+                        {/* No. Peserta + Mapel + Nama/Kelas */}
+                        <div className="grid h-[23%] grid-cols-12 gap-1 sm:gap-1.5">
+                          <div className="col-span-4 flex items-center justify-center rounded-[2px] border border-emerald-300/65 bg-emerald-500/10 px-0.5 text-center">
+                            <span className="text-[6px] font-bold leading-tight text-emerald-100 sm:text-[8px]">
+                              NO. PESERTA
+                            </span>
+                          </div>
+                          <div className="col-span-3 flex items-center justify-center rounded-[2px] border border-emerald-300/50 px-0.5 text-center">
+                            <span className="text-[6px] font-semibold leading-tight text-emerald-200/90 sm:text-[8px]">
+                              MAPEL
+                            </span>
+                          </div>
+                          <div className="col-span-5 flex flex-col justify-between gap-0.5">
+                            <div className="flex flex-1 items-center justify-center rounded-[2px] border border-emerald-300/60 px-1">
+                              <span className="text-[6px] font-semibold text-emerald-100 sm:text-[8px]">
+                                NAMA
+                              </span>
+                            </div>
+                            <div className="flex flex-1 items-center justify-center rounded-[2px] border border-emerald-300/50 px-1">
+                              <span className="text-[6px] font-semibold text-emerald-200/90 sm:text-[8px]">
+                                KELAS / TGL
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* A. Pilihan Ganda (4 Kolom) */}
+                        <div className="flex flex-1 flex-col rounded-[2px] border border-emerald-300/75 bg-emerald-500/10 p-1">
+                          <span className="text-[6.5px] font-bold tracking-wide text-emerald-100 sm:text-[8.5px]">
+                            A. PILIHAN GANDA
+                          </span>
+                          <div className="mt-0.5 grid flex-1 grid-cols-4 gap-1">
+                            <div className="border-r border-dotted border-emerald-300/45" />
+                            <div className="border-r border-dotted border-emerald-300/45" />
+                            <div className="border-r border-dotted border-emerald-300/45" />
+                            <div />
+                          </div>
+                        </div>
+
+                        {/* B. Essay (Bottom Left) */}
+                        <div className="flex h-[10%] items-center rounded-[2px] border-t border-emerald-300/65 px-1">
+                          <span className="text-[6px] font-bold text-emerald-100 sm:text-[8px]">
+                            B. ESSAY
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Right Half Blueprint: Lined Essay Area */}
+                      <div className="relative flex h-full flex-col justify-between rounded-[2px] border border-emerald-300/55 bg-emerald-500/5 p-1.5 sm:p-2">
+                        <span className="w-fit rounded bg-slate-950/65 px-1.5 py-0.5 text-[7px] font-bold tracking-wide text-emerald-100 sm:text-[9px]">
+                          LEMBAR ESSAY (KANAN)
+                        </span>
+                        <div className="my-auto space-y-1.5 sm:space-y-2.5">
+                          <div className="h-px w-full bg-emerald-300/35" />
+                          <div className="h-px w-full bg-emerald-300/35" />
+                          <div className="h-px w-full bg-emerald-300/35" />
+                          <div className="h-px w-full bg-emerald-300/35" />
+                          <div className="h-px w-full bg-emerald-300/35" />
+                          <div className="h-px w-full bg-emerald-300/35" />
+                        </div>
+                        <p className="mx-auto w-fit max-w-full rounded bg-slate-950/80 px-2 py-0.5 text-center text-[9px] font-medium text-emerald-200 sm:text-[11px]">
+                          Paskan 4 sudut kertas LJK ke kotak hijau
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid h-full w-full grid-rows-2 gap-2 p-2.5 sm:p-3">
+                      {/* Portrait Mode: Top Half Identitas & PG, Bottom Half Essay */}
+                      <div className="flex flex-col justify-between rounded-[2px] border-b border-dashed border-emerald-300/70 bg-emerald-500/10 p-2">
+                        <span className="w-fit rounded bg-slate-950/70 px-1.5 py-0.5 text-[8px] font-bold text-emerald-100 sm:text-[10px]">
+                          BAGIAN IDENTITAS &amp; PG
+                        </span>
+                        <div className="grid grid-cols-4 gap-1 flex-1 mt-1.5 border border-emerald-300/45 rounded-[2px] p-1">
+                          <div className="border-r border-dotted border-emerald-300/45" />
+                          <div className="border-r border-dotted border-emerald-300/45" />
+                          <div className="border-r border-dotted border-emerald-300/45" />
+                          <div />
+                        </div>
+                      </div>
+                      <div className="flex flex-col justify-between rounded-[2px] border border-emerald-300/55 bg-emerald-500/5 p-2">
+                        <span className="w-fit rounded bg-slate-950/70 px-1.5 py-0.5 text-[8px] font-bold text-emerald-100 sm:text-[10px]">
+                          BAGIAN LEMBAR ESSAY
+                        </span>
+                        <div className="my-auto space-y-2">
+                          <div className="h-px w-full bg-emerald-300/35" />
+                          <div className="h-px w-full bg-emerald-300/35" />
+                          <div className="h-px w-full bg-emerald-300/35" />
+                        </div>
+                        <p className="mx-auto w-fit rounded bg-slate-950/80 px-2 py-0.5 text-center text-[9px] font-medium text-emerald-200 sm:text-[11px]">
+                          Paskan kertas LJK ke kotak hijau
+                        </p>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1503,6 +1664,19 @@ export function ScannerWorkspace({
                     />
                     Potong sesuai kotak
                   </label>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGuideOrientation((prev) =>
+                        prev === 'landscape' ? 'portrait' : 'landscape',
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 whitespace-nowrap"
+                  >
+                    <RotateCw className="h-3.5 w-3.5" />
+                    {guideOrientation === 'landscape' ? 'Bingkai: Lanskap' : 'Bingkai: Potret'}
+                  </button>
 
                   {(videoDevices.length > 1 || isSafariBrowser) && (
                     <button
